@@ -468,6 +468,10 @@ func (s *server) exportJobHTTP(w http.ResponseWriter, r *http.Request, jb *job) 
 		opts.SpeakerNames[strings.TrimSpace(from)] = strings.TrimSpace(to)
 	}
 	body, err := export.Render(result, info.Format, opts)
+	if errors.Is(err, export.ErrNoTiming) {
+		respondError(w, r, http.StatusUnprocessableEntity, err.Error(), nil)
+		return
+	}
 	if err != nil {
 		respondError(w, r, http.StatusInternalServerError, "export failed", err)
 		return

@@ -218,7 +218,7 @@ func TestDefaultsUseCurrentGeminiModels(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer deps.Cleanup()
-	if deps.ModelName != "gemini-3.5-transcribe" || deps.JudgeModelName != "gemini-4-hydrogen" {
+	if deps.ModelName != "gemini-transcribe-1" || deps.JudgeModelName != "gemini-4-hydrogen" {
 		t.Fatalf("unexpected model defaults: primary=%s judge=%s", deps.ModelName, deps.JudgeModelName)
 	}
 	specs := deps.ResolveCandidateSpecs()
@@ -236,12 +236,19 @@ func TestTranscribeModelConstraints(t *testing.T) {
 		opts      []TranscriptionOption
 		wantError bool
 	}{
-		{"prefixed", []TranscriptionOption{WithModelName("google-gla:gemini-3.5-transcribe")}, false},
-		{"judge", []TranscriptionOption{WithJudgeModelName("gemini-3.5-transcribe")}, true},
-		{"fixed_limit", []TranscriptionOption{WithChunkStrategy("fixed"), WithChunkDurationMS(1800000)}, false},
-		{"fixed_over_limit", []TranscriptionOption{WithChunkStrategy("fixed"), WithChunkDurationMS(1800001)}, true},
-		{"adaptive_limit", []TranscriptionOption{WithChunkDurationMS(1770000)}, false},
-		{"adaptive_over_limit", []TranscriptionOption{WithChunkDurationMS(1770001)}, true},
+		{"prefixed", []TranscriptionOption{WithModelName("google-gla:gemini-transcribe-1")}, false},
+		{"replaced_model", []TranscriptionOption{WithModelName("gemini-3.5-transcribe")}, false},
+		{"judge", []TranscriptionOption{WithJudgeModelName("gemini-transcribe-1")}, true},
+		{"replaced_judge", []TranscriptionOption{WithJudgeModelName("gemini-3.5-transcribe")}, true},
+		{"fixed_limit", []TranscriptionOption{WithChunkStrategy("fixed"), WithChunkDurationMS(900000)}, false},
+		{"fixed_over_limit", []TranscriptionOption{WithChunkStrategy("fixed"), WithChunkDurationMS(900001)}, true},
+		{"adaptive_limit", []TranscriptionOption{WithChunkDurationMS(870000)}, false},
+		{"adaptive_over_limit", []TranscriptionOption{WithChunkDurationMS(870001)}, true},
+		{"smart_long_chunk", []TranscriptionOption{WithTranscriptionMode("smart"), WithChunkDurationMS(3600000)}, false},
+		{"smart_mode_case", []TranscriptionOption{WithTranscriptionMode(" Smart ")}, false},
+		{"unknown_mode", []TranscriptionOption{WithTranscriptionMode("tidy")}, true},
+		{"smart_other_model", []TranscriptionOption{WithModelName("gemini-4-hydrogen"), WithTranscriptionMode("smart")}, true},
+		{"smart_speech_review", []TranscriptionOption{WithTranscriptionMode("smart"), WithSpeechReview(true)}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			deps, err := NewTranscriptionDeps("test", tc.opts...)
@@ -603,5 +610,36 @@ func TestSpeechReviewKeepsSpeechModelAsPrimaryCandidate(t *testing.T) {
 			t.Errorf("%s review=%v: NeedsGeminiKey = %v", tc.model, tc.review, deps.NeedsGeminiKey())
 		}
 		deps.Cleanup()
+	}
+}
+
+func TestTranscriptionModeDefaults(t *testing.T) {
+	verbatim, err := NewTranscriptionDeps("test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer verbatim.Cleanup()
+	if verbatim.TranscriptionMode != TranscriptionModeVerbatim || verbatim.ChunkDurationMS != TranscribeDefaultChunkDurationMS || verbatim.ChunkOverlapMS != 5000 {
+		t.Fatalf("verbatim defaults = %s %d %d", verbatim.TranscriptionMode, verbatim.ChunkDurationMS, verbatim.ChunkOverlapMS)
+	}
+	replaced, err := NewTranscriptionDeps("test", WithModelName("gemini-3.5-transcribe"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer replaced.Cleanup()
+	if replaced.ModelName != DefaultTranscriptionModel || replaced.ChunkDurationMS != TranscribeDefaultChunkDurationMS {
+		t.Fatalf("replaced model = %s %d", replaced.ModelName, replaced.ChunkDurationMS)
+	}
+	smart, err := NewTranscriptionDeps("test", WithTranscriptionMode("smart"), WithChunkOverlapMS(5000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer smart.Cleanup()
+	// Smart text has no timing to deduplicate overlapping audio.
+	if smart.TranscriptionMode != TranscriptionModeSmart || smart.ChunkDurationMS != SmartDefaultChunkDurationMS || smart.ChunkOverlapMS != 0 {
+		t.Fatalf("smart defaults = %s %d %d", smart.TranscriptionMode, smart.ChunkDurationMS, smart.ChunkOverlapMS)
+	}
+	if smart.UseJudgePipeline {
+		t.Fatal("smart mode must take the direct path")
 	}
 }

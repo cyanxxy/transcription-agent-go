@@ -66,6 +66,7 @@ type cliOptions struct {
 	judgeThinking    string
 	useJudge         bool
 	speechReview     bool
+	mode             string
 	agenticMode      bool
 	autoFormat       bool
 	removeFillers    bool
@@ -88,6 +89,7 @@ func transcriptionOptions(o cliOptions) []config.TranscriptionOption {
 		config.WithThinkingLevels(o.thinking, o.judgeThinking),
 		config.WithUseJudgePipeline(o.useJudge),
 		config.WithSpeechReview(o.speechReview),
+		config.WithTranscriptionMode(o.mode),
 		config.WithAgenticMode(o.agenticMode),
 		config.WithAutoFormat(o.autoFormat),
 		config.WithRemoveFillers(o.removeFillers),
@@ -120,6 +122,7 @@ func run() error {
 		format             = flag.String("format", "txt", "Output format: txt, md, docx, srt, vtt, csv, json (default: from the -o extension, else txt)")
 		timestamps         = flag.Bool("timestamps", true, "Include timestamps in txt, md, and docx output")
 		model              = flag.String("model", config.DefaultTranscriptionModel, "Transcription model (Gemini, Muse Voice Transcribe, or MAI-Transcribe-2)")
+		mode               = flag.String("mode", config.TranscriptionModeVerbatim, "Gemini Transcribe mode: verbatim (literal words, speakers, word timing) or smart (cleaned, formatted text without speakers or timing)")
 		judgeModel         = flag.String("judge-model", config.DefaultJudgeModel, "Judge Gemini model")
 		strategy           = flag.String("strategy", "dual_gemini", "Candidate strategy")
 		serviceTier        = flag.String("service-tier", "", "Gemini service tier: standard, flex, priority")
@@ -130,7 +133,7 @@ func run() error {
 		terms              = flag.String("terms", "", "Optional technical terms (comma-separated)")
 		keywords           = flag.String("keywords", "", "Optional verification keywords (comma-separated)")
 		languageHints      = flag.String("language-hints", "", "Optional language or accent hints")
-		languageCodes      = flag.String("language-codes", "", "Optional comma-separated BCP-47 language codes, e.g. en-US,nl-NL (sent to Gemini 3.5 Transcribe; a single code forces the MAI-Transcribe-2 language)")
+		languageCodes      = flag.String("language-codes", "", "Optional comma-separated BCP-47 language codes, e.g. en-US,nl-NL (sent to Gemini Transcribe; a single code forces the MAI-Transcribe-2 language)")
 		customInstructions = flag.String("instructions", "", "Optional custom instructions")
 		expectedFormat     = flag.String("expected-format", "", "Optional expected format: meeting, interview, lecture, podcast, legal, medical, technical")
 		useJudge           = flag.Bool("judge", true, "Enable judge pipeline")
@@ -178,6 +181,9 @@ func run() error {
 	if exportInfo.Binary && *output == "" {
 		return fmt.Errorf("-format %s writes a binary file; set -o", exportInfo.Format)
 	}
+	if strings.EqualFold(strings.TrimSpace(*mode), config.TranscriptionModeSmart) && export.NeedsTiming(exportInfo.Format) {
+		return fmt.Errorf("-mode smart has no timing for %s output; use txt, md, docx, csv, or json", exportInfo.Format)
+	}
 	parsedLanguageCodes, err := models.ParseLanguageCodes(*languageCodes)
 	if err != nil {
 		return fmt.Errorf("--language-codes: %w", err)
@@ -201,6 +207,7 @@ func run() error {
 		judgeThinking:    *judgeThinking,
 		useJudge:         *useJudge,
 		speechReview:     *speechReview,
+		mode:             *mode,
 		agenticMode:      *agenticMode,
 		autoFormat:       *autoFormat,
 		removeFillers:    *removeFillers,

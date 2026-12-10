@@ -5,7 +5,7 @@
 
   // ---- Static data -----------------------------------------------------------
   const MODELS = {
-    'gemini-3.5-transcribe': { label: 'Gemini 3.5 Transcribe', provider: 'gemini', direct: true, languages: true },
+    'gemini-transcribe-1': { label: 'Gemini Transcribe 1', provider: 'gemini', direct: true, languages: true, modes: true },
     'MAI-Transcribe-2': { label: 'Microsoft MAI-Transcribe-2', provider: 'microsoft', direct: true, languages: true },
     'muse-voice-transcribe-1.0': { label: 'Meta Muse Voice', provider: 'meta', direct: true, languages: false },
     'gemini-4-hydrogen': { label: 'Gemini 4 Hydrogen', provider: 'gemini', direct: false, languages: true },
@@ -13,7 +13,7 @@
     'gemini-4-argon': { label: 'Gemini 4 Argon', provider: 'gemini', direct: false, languages: true },
   };
   // Saved settings can name a model that was replaced.
-  const REPLACED_MODELS = { 'gemini-3.8-flash': 'gemini-4-hydrogen' };
+  const REPLACED_MODELS = { 'gemini-3.8-flash': 'gemini-4-hydrogen', 'gemini-3.5-transcribe': 'gemini-transcribe-1' };
   // Thinking levels beyond low, medium, and high.
   const EXTRA_THINKING = { 'gemini-3.5-flash-lite': ['minimal'], 'gemini-4-hydrogen': ['xhigh'] };
   const PROVIDERS = { gemini: 'Gemini', microsoft: 'Microsoft', meta: 'Meta' };
@@ -22,8 +22,8 @@
     { id: 'docx', label: 'Word', ext: '.docx', timestamps: true, binary: true },
     { id: 'txt', label: 'Text', ext: '.txt', timestamps: true },
     { id: 'md', label: 'Markdown', ext: '.md', timestamps: true },
-    { id: 'srt', label: 'SubRip', ext: '.srt' },
-    { id: 'vtt', label: 'WebVTT', ext: '.vtt' },
+    { id: 'srt', label: 'SubRip', ext: '.srt', timed: true },
+    { id: 'vtt', label: 'WebVTT', ext: '.vtt', timed: true },
     { id: 'csv', label: 'CSV', ext: '.csv' },
     { id: 'json', label: 'JSON', ext: '.json' },
   ];
@@ -37,6 +37,11 @@
   // ---- Elements ----------------------------------------------------------------
   const form = $('upload-form');
   const speechReview = $('speech-review');
+  const transcriptionMode = form.elements.namedItem('transcription_mode');
+  // Smart mode has no speakers or timing for a judge to check, so it turns
+  // double-checking off.
+  const smartMode = () => Boolean((MODELS[selectedModel()] || {}).modes) && transcriptionMode.value === 'smart';
+  const wantsSpeechReview = () => speechReview.checked && !smartMode();
   const submitBtn = $('submit-btn');
   const spinner = submitBtn.querySelector('.spinner');
   const submitLabel = submitBtn.querySelector('.label');
@@ -500,7 +505,7 @@
     const inks = new Map();
     waveColors = new Array(count).fill(quiet);
     segments.forEach((segment, index) => {
-      if (segment.speaker === GAP_SPEAKER) return;
+      if (segment.speaker === GAP_SPEAKER || plainResult()) return;
       if (!inks.has(segment.speaker)) inks.set(segment.speaker, resolveColor(colorFor(segment.speaker)));
       const from = Math.max(0, Math.floor((segmentStart(segment) / timelineDuration) * count));
       const to = Math.min(count - 1, Math.floor((segmentEnd(segments, index) / timelineDuration) * count));
@@ -654,7 +659,7 @@
       ? 'Keys are stored on this server, never in your browser. Add a key for each provider you want to use.'
       : 'Keys are stored on the server. To add or change them, open this page on the server computer (localhost).';
     keyRows.forEach((state, provider) => renderKeyRow(provider, state));
-    const anyMissing = requiredProviders(selectedModel(), speechReview.checked).some((p) => !providerConfigured(p));
+    const anyMissing = requiredProviders(selectedModel(), wantsSpeechReview()).some((p) => !providerConfigured(p));
     $('keys-dot').dataset.state = serverConfig ? (anyMissing ? 'missing' : 'ok') : 'unknown';
   }
 
@@ -780,7 +785,7 @@
 
   $('keys-button').addEventListener('click', () => openKeys());
   $('key-callout-action').addEventListener('click', () => {
-    const missing = requiredProviders(selectedModel(), speechReview.checked).filter((p) => !providerConfigured(p));
+    const missing = requiredProviders(selectedModel(), wantsSpeechReview()).filter((p) => !providerConfigured(p));
     openKeys(missing[0]);
   });
   keysDialog.addEventListener('click', (event) => {
@@ -800,20 +805,28 @@
   // ---- Form ---------------------------------------------------------------------
   function reviewEnabled() {
     const info = MODELS[selectedModel()];
-    return !info || !info.direct || speechReview.checked;
+    return !info || !info.direct || wantsSpeechReview();
   }
 
   function syncForm() {
     const model = selectedModel();
-    const info = MODELS[model] || MODELS['gemini-3.5-transcribe'];
+    const info = MODELS[model] || MODELS['gemini-transcribe-1'];
     const pipeline = reviewEnabled();
 
     document.querySelectorAll('[data-review-only]').forEach((group) => {
       group.hidden = !pipeline;
       group.querySelectorAll('input, select, textarea').forEach((input) => { input.disabled = !pipeline; });
     });
-    $('speech-review-field').hidden = !info.direct;
-    speechReview.disabled = !info.direct;
+    $('transcription-mode-field').hidden = !info.modes;
+    transcriptionMode.disabled = !info.modes;
+    const smart = smartMode();
+    $('speech-review-field').hidden = !info.direct || smart;
+    speechReview.disabled = !info.direct || smart;
+    // Smart text has no speakers, and already drops fillers.
+    $('speakers-field').hidden = smart;
+    form.elements.namedItem('speakers').disabled = smart;
+    $('remove-fillers-field').hidden = smart;
+    form.elements.namedItem('remove_fillers').disabled = smart;
     $('judge-pipeline-field').hidden = info.direct;
     form.elements.namedItem('use_judge_pipeline').disabled = !pipeline || info.direct;
     $('language-codes-field').hidden = !info.languages;
@@ -823,7 +836,7 @@
     syncThinking(form.elements.namedItem('judge_thinking_level'), form.elements.namedItem('judge_model_name').value);
 
     const noKeys = Boolean(serverConfig) && !Object.keys(PROVIDERS).some(providerConfigured);
-    const missing = requiredProviders(model, speechReview.checked).filter((p) => !providerConfigured(p));
+    const missing = requiredProviders(model, wantsSpeechReview()).filter((p) => !providerConfigured(p));
     keyCallout.hidden = missing.length === 0;
     if (missing.length) {
       $('key-callout-text').textContent = noKeys
@@ -847,7 +860,7 @@
   const languageCodes = () => languageInput.value.split(/[\s,]+/).filter(Boolean);
 
   function renderSettingLabels() {
-    const info = MODELS[selectedModel()] || MODELS['gemini-3.5-transcribe'];
+    const info = MODELS[selectedModel()] || MODELS['gemini-transcribe-1'];
     $('model-label').textContent = info.label;
     const codes = languageCodes();
     $('language-label').textContent = codes.length ? codes.join(', ') : 'Detect';
@@ -888,13 +901,13 @@
 
   function updateSubmitState() {
     const running = busy;
-    const missing = requiredProviders(selectedModel(), speechReview.checked).some((p) => !providerConfigured(p));
+    const missing = requiredProviders(selectedModel(), wantsSpeechReview()).some((p) => !providerConfigured(p));
     submitBtn.disabled = running || missing;
     submitBtn.title = missing ? 'Add the missing API key first' : '';
   }
 
   form.addEventListener('change', (event) => {
-    if (['model_name', 'judge_model_name'].includes(event.target.name) || event.target === speechReview) syncForm();
+    if (['model_name', 'judge_model_name', 'transcription_mode'].includes(event.target.name) || event.target === speechReview) syncForm();
     if (!fileInput.files || !fileInput.files.length) showFormError('');
     saveSettings();
   });
@@ -903,7 +916,7 @@
   // names, topic, instructions, keywords) is deliberately not remembered.
   const SETTINGS_KEY = 'transcription-settings';
   const REMEMBERED_FIELDS = [
-    'model_name', 'language_codes', 'remove_fillers', 'speech_review', 'judge_model_name',
+    'model_name', 'transcription_mode', 'language_codes', 'remove_fillers', 'speech_review', 'judge_model_name',
     'candidate_strategy', 'expected_format', 'transcription_thinking_level', 'judge_thinking_level',
     'service_tier', 'use_judge_pipeline', 'agentic_mode', 'auto_format', 'chunk_strategy', 'chunk_concurrency',
   ];
@@ -1784,6 +1797,10 @@
     return speakerColors.get(speaker);
   }
 
+  // A smart transcript is text only: lines without speakers or timing.
+  const plainResult = () => Boolean(currentResult && currentResult.result.transcription_mode === 'smart');
+  const availableFormats = () => FORMATS.filter((format) => !(format.timed && plainResult()));
+
   function speakersOf(segments) {
     const seen = [];
     segments.forEach((segment) => {
@@ -1815,6 +1832,7 @@
       ['Status', waiting ? 'Needs review' : 'Done'],
       ['Length', formatDuration(metadata.duration)],
       ['Model', (MODELS[result.model_used] && MODELS[result.model_used].label) || result.model_used],
+      ['Style', result.transcription_mode === 'smart' ? 'Cleaned up' : ''],
       ['Took', formatDuration(result.processing_time)],
       ['Words', segments.filter((segment) => segment.speaker !== GAP_SPEAKER).reduce((sum, segment) => sum + (segment.text || '').split(/\s+/).filter(Boolean).length, 0).toLocaleString()],
       ['Reviewed', result.judge_used ? 'By a judge' : ''],
@@ -1855,8 +1873,9 @@
     const metadata = result.metadata || {};
     const lastEnd = segments.length ? segmentEnd(segments, segments.length - 1) : 0;
     timelineDuration = Math.max(metadata.duration || 0, lastEnd, 1);
+    const plain = plainResult();
     const lanes = new Map();
-    speakersOf(segments).forEach((speaker) => {
+    (plain ? [] : speakersOf(segments)).forEach((speaker) => {
       const lane = el('div', 'lane');
       lane.style.setProperty('--speaker', colorFor(speaker));
       lanes.set(speaker, lane);
@@ -1866,6 +1885,8 @@
       const start = segmentStart(segment);
       const end = segmentEnd(segments, index);
       const isGap = segment.speaker === GAP_SPEAKER;
+      // Untimed lines have no place on the timeline.
+      if (plain && !isGap) return;
       if (isGap && !gapLane) {
         gapLane = el('div', 'lane gaps');
         gapLane.style.setProperty('--speaker', 'var(--gap)');
@@ -2008,11 +2029,13 @@
 
   function renderTranscript(segments) {
     const fragment = document.createDocumentFragment();
+    const plain = plainResult();
     let previousSpeaker = null;
     segmentRows = segments.map((segment, index) => {
       const row = el('li', 'segment');
       const gap = segment.speaker === GAP_SPEAKER;
       if (gap) row.classList.add('gap');
+      else if (plain) row.classList.add('plain');
       else if (segment.speaker === previousSpeaker) row.classList.add('same-speaker');
       previousSpeaker = segment.speaker;
       row.style.setProperty('--speaker', gap ? 'var(--gap)' : colorFor(segment.speaker));
@@ -2032,7 +2055,8 @@
       copy.append(icon('copy'));
       copy.addEventListener('click', () => copyLine(index));
       const mark = gap ? el('span', 'avatar gap-mark', '!') : avatar(segment.speaker);
-      row.append(time, mark, speaker, text, copy);
+      if (plain && !gap) row.append(text, copy);
+      else row.append(time, mark, speaker, text, copy);
       fragment.append(row);
       return { row, text, raw: segment.text, start, end: segmentEnd(segments, index) };
     });
@@ -2184,7 +2208,8 @@
   audioPlayer.addEventListener('timeupdate', () => {
     const now = audioPlayer.currentTime;
     placePlayhead();
-    let current = rowAt(now);
+    // Untimed lines cannot follow the audio.
+    let current = plainResult() ? null : rowAt(now);
     if (current && now > current.end + 2) current = null;
     const row = current ? current.row : null;
     if (row === activeRow) return;
@@ -2209,6 +2234,10 @@
     resultTitle.title = resultTitle.textContent;
     const reviewed = Boolean(result.judge_used);
     tabs.forEach((tab) => { if (tab.hasAttribute('data-pipeline-only')) tab.hidden = !reviewed; });
+    const plain = plainResult();
+    document.querySelectorAll('[data-timed-only]').forEach((node) => { node.hidden = plain; });
+    $('speakers-section').hidden = plain;
+    renderFormats();
     speakerNames.clear();
     speakerColors.clear();
     searchInput.value = '';
@@ -2296,7 +2325,7 @@
   }
 
   function renderFormats() {
-    $('format-list').replaceChildren(...FORMATS.map((format) => {
+    $('format-list').replaceChildren(...availableFormats().map((format) => {
       const button = el('button', 'menu-item');
       button.type = 'button';
       button.append(el('span', '', format.label), el('span', 'menu-meta', format.ext));
@@ -2318,7 +2347,7 @@
   async function downloadAs(format) {
     $('export-button').disabled = true;
     try {
-      const response = await fetchExport(format, exportTimestamps.checked);
+      const response = await fetchExport(format, exportTimestamps.checked && !plainResult());
       const url = URL.createObjectURL(await response.blob());
       const link = el('a');
       link.href = url;
@@ -2365,7 +2394,7 @@
     if (open) {
       if (jobAudioURL) list.push({ group: 'Commands', label: audioPlayer.paused ? 'Play recording' : 'Pause recording', icon: audioPlayer.paused ? 'play' : 'pause', kbd: 'Space', run: togglePlay });
       list.push({ group: 'Commands', label: 'Copy transcript as text', icon: 'copy', run: () => copyAs('txt') });
-      FORMATS.forEach((format) => list.push({ group: 'Commands', label: `Export as ${format.label}`, icon: 'download', meta: format.ext, run: () => downloadAs(format.id) }));
+      availableFormats().forEach((format) => list.push({ group: 'Commands', label: `Export as ${format.label}`, icon: 'download', meta: format.ext, run: () => downloadAs(format.id) }));
     }
     list.push(
       { group: 'Commands', label: 'Show or hide details', icon: 'panel', kbd: ']', run: toggleDetails },

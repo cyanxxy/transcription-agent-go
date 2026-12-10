@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/xml"
+	"errors"
 	"io"
 	"strings"
 	"testing"
@@ -264,4 +265,68 @@ func TestDocumentSummaryIgnoresGapMarkers(t *testing.T) {
 	if got := render(t, result, Markdown, DefaultOptions()); !strings.Contains(got, "_Duration 1:15 · 2 speakers_") {
 		t.Errorf("summary counts the gap marker as a speaker:\n%s", got)
 	}
+}
+
+func TestPlainTextTranscriptExports(t *testing.T) {
+	result := &models.TranscriptResult{
+		TranscriptionMode: "smart",
+		Metadata:          models.AudioMetadata{Duration: 90},
+		Segments: []models.TranscriptSegment{
+			{Timestamp: "[00:00:00]", Speaker: "Transcript", Text: "For the meeting, invite Bob and Carol."},
+			{Timestamp: "[00:00:00]", Speaker: "Transcript", Text: "1. Review *budget*"},
+			{Timestamp: "[00:00:00]", Speaker: "Transcript", Text: "2. Finalize timeline"},
+		},
+	}
+	opts := DefaultOptions()
+	opts.Title = "Standup"
+	text, err := Render(result, TXT, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "For the meeting, invite Bob and Carol.\n1. Review *budget*\n2. Finalize timeline\n"; string(text) != want {
+		t.Errorf("txt = %q, want %q", text, want)
+	}
+	markdown, err := Render(result, Markdown, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "# Standup\n\n_Duration 1:30_\n\nFor the meeting, invite Bob and Carol.\n\n1. Review \\*budget\\*\n\n2. Finalize timeline\n"; string(markdown) != want {
+		t.Errorf("md = %q, want %q", markdown, want)
+	}
+	docx, err := Render(result, DOCX, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	document := readDocxDocument(t, docx)
+	if strings.Contains(document, "Transcript") || strings.Contains(document, "speaker") || !strings.Contains(document, "2. Finalize timeline") {
+		t.Errorf("docx document = %s", document)
+	}
+	for _, format := range []Format{SRT, VTT} {
+		if _, err := Render(result, format, opts); !errors.Is(err, ErrNoTiming) {
+			t.Errorf("%s error = %v, want ErrNoTiming", format, err)
+		}
+	}
+	for _, format := range []Format{CSV, JSON} {
+		if _, err := Render(result, format, opts); err != nil {
+			t.Errorf("%s: %v", format, err)
+		}
+	}
+}
+
+func readDocxDocument(t *testing.T, docx []byte) string {
+	t.Helper()
+	zr, err := zip.NewReader(bytes.NewReader(docx), int64(len(docx)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := zr.Open("word/document.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	body, err := io.ReadAll(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(body)
 }

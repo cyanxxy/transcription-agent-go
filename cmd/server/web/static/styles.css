@@ -1416,6 +1416,20 @@ option {
   opacity: 0;
 }
 
+/* Smart transcripts are lines of text without a speaker or a time. */
+.segment.plain {
+  padding-top: 3px;
+}
+
+.segment + .segment.plain {
+  margin-top: 6px;
+}
+
+.segment.plain .segment-text {
+  grid-column: 1 / span 2;
+  grid-row: 1;
+}
+
 .segment-copy {
   grid-column: 3;
   grid-row: 1;

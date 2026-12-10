@@ -153,6 +153,7 @@ func (a *TranscriptionAgent) Run(ctx context.Context, in TranscribeInput) ([]mod
 // returns provider-timed words or turns at absolute offsets, keeping the
 // provider's request-local speaker labels so chunked runs can stitch speakers
 // across chunks. Text returned without word timing becomes one Untimed unit.
+// Gemini Transcribe's smart mode returns Untimed units only.
 func (a *TranscriptionAgent) RunTimed(ctx context.Context, in TranscribeInput) ([]TimedUnit, error) {
 	if config.IsExternalSpeechModel(a.Deps.ModelName) {
 		return a.runExternalSpeech(ctx, in)
@@ -167,6 +168,9 @@ func (a *TranscriptionAgent) RunTimed(ctx context.Context, in TranscribeInput) (
 	var offsetMS int64
 	if in.ChunkInfo != nil {
 		offsetMS = int64(in.ChunkInfo.StartMS)
+	}
+	if a.Deps.TranscriptionMode == config.TranscriptionModeSmart {
+		return smartTextUnits(resp.Text(), offsetMS)
 	}
 	units, repaired, err := transcribeWordUnits(resp, offsetMS)
 	if repaired > 0 {
@@ -195,13 +199,14 @@ func (a *TranscriptionAgent) createTranscription(ctx context.Context, in Transcr
 	if in.AudioPath == "" {
 		return nil, nil, fmt.Errorf("audio path is required")
 	}
-	if a.Deps.ModelName == config.DefaultTranscriptionModel {
+	smart := a.Deps.TranscriptionMode == config.TranscriptionModeSmart
+	if a.Deps.ModelName == config.DefaultTranscriptionModel && !smart {
 		duration := in.AudioDurationSeconds
 		if in.ChunkInfo != nil {
 			duration = max(duration, float64(in.ChunkInfo.DurationMS)/1000)
 		}
-		if duration > 1800 {
-			return nil, nil, fmt.Errorf("gemini-3.5-transcribe supports at most 30 minutes with timestamps and diarization; reduce chunk duration")
+		if duration > config.TranscribeMaxChunkDurationMS/1000 {
+			return nil, nil, fmt.Errorf("%s supports at most 15 minutes with diarization; reduce chunk duration", config.DefaultTranscriptionModel)
 		}
 	}
 	logger := obs.LoggerFrom(ctx).With("component", "transcription", "model", a.Deps.ModelName)
@@ -260,12 +265,18 @@ func (a *TranscriptionAgent) createTranscription(ctx context.Context, in Transcr
 		req.SystemInstruction = ""
 		req.ResponseFormat = nil
 		req.ServiceTier = ""
+		mode := gemini.TranscriptionMode{
+			Type: config.TranscriptionModeVerbatim, DiarizationMode: "speaker", TimestampGranularities: []string{"word"},
+		}
+		if smart {
+			// Smart mode rejects timestamps and diarization.
+			mode = gemini.TranscriptionMode{Type: config.TranscriptionModeSmart}
+		}
 		req.GenerationConfig = &gemini.InteractionGenerationConfig{
 			TranscriptionConfig: &gemini.TranscriptionConfig{
-				Mode: gemini.TranscriptionMode{
-					Type: "verbatim", DiarizationMode: "speaker", TimestampGranularities: []string{"word"},
-				},
-				LanguageCodes: a.Deps.LanguageCodes,
+				Mode:             mode,
+				LanguageCodes:    a.Deps.LanguageCodes,
+				CustomVocabulary: a.Deps.CustomVocabulary,
 			},
 		}
 	}

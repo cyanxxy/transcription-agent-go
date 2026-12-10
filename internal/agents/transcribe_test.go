@@ -72,7 +72,7 @@ func TestTranscribeRequestAndChunkOffsets(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if body["model"] != "gemini-3.5-transcribe" || body["store"] != false {
+		if body["model"] != "gemini-transcribe-1" || body["store"] != false {
 			t.Errorf("request = %#v", body)
 		}
 		for _, key := range []string{"system_instruction", "response_format", "tools", "service_tier"} {
@@ -127,7 +127,7 @@ func TestTranscribeRequestAndChunkOffsets(t *testing.T) {
 	if segments[1].Timestamp != "[00:01:07]" || segments[1].Speaker != "Speaker 2" {
 		t.Errorf("second = %#v", segments[1])
 	}
-	_, err = agent.Run(context.Background(), TranscribeInput{AudioPath: "audio.wav", AudioDurationSeconds: 1801})
+	_, err = agent.Run(context.Background(), TranscribeInput{AudioPath: "audio.wav", AudioDurationSeconds: 901})
 	if err == nil || requests != 1 {
 		t.Fatalf("oversized audio should fail before upload: %v", err)
 	}
@@ -269,5 +269,53 @@ func TestTranscribeWithoutWordAnnotations(t *testing.T) {
 				t.Fatalf("segments = %#v, error = %v", segments, err)
 			}
 		})
+	}
+}
+
+func TestSmartModeRequestAndUntimedSegments(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		transcription := body["generation_config"].(map[string]any)["transcription_config"].(map[string]any)
+		mode := transcription["mode"].(map[string]any)
+		// Smart mode rejects timestamps and diarization.
+		if len(mode) != 1 || mode["type"] != "smart" {
+			t.Errorf("mode = %#v", mode)
+		}
+		vocabulary, _ := transcription["custom_vocabulary"].([]any)
+		if len(vocabulary) != 1 || vocabulary[0] != "Kubernetes" {
+			t.Errorf("custom_vocabulary = %#v", transcription["custom_vocabulary"])
+		}
+		_, _ = w.Write([]byte(`{"id":"smart","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"For the meeting, invite Bob and Carol.\n\n1. Review budget\n2. Finalize timeline\n"}]}]}`))
+	}))
+	defer srv.Close()
+	deps, err := config.NewTranscriptionDeps("test", config.WithTranscriptionMode("smart"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer deps.Cleanup()
+	deps.CustomVocabulary = []string{"Kubernetes"}
+	agent := NewTranscriptionAgent(deps, gemini.NewClient("test").WithEndpoint(srv.URL))
+	// Smart mode has no diarization, so the 15-minute limit does not apply.
+	segments, err := agent.Run(context.Background(), TranscribeInput{
+		AudioPath: "audio.m4a", UploadedFile: &gemini.FileInfo{URI: "https://files.example/audio", MIMEType: "audio/m4a"},
+		ChunkInfo: &ChunkInfo{StartMS: 1500000, DurationMS: 1500000}, AudioDurationSeconds: 1500,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(segments) != 3 || segments[0].Text != "For the meeting, invite Bob and Carol." || segments[2].Text != "2. Finalize timeline" {
+		t.Fatalf("segments = %#v", segments)
+	}
+	for _, segment := range segments {
+		if segment.Timestamp != "[00:25:00]" || segment.Speaker != "Transcript" || segment.Start != nil || segment.End != nil {
+			t.Errorf("segment = %#v", segment)
+		}
+	}
+	if _, err := smartTextUnits(" \n", 0); !errors.Is(err, ErrNoTranscriptText) {
+		t.Errorf("empty smart text error = %v", err)
 	}
 }

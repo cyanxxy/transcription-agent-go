@@ -17,6 +17,32 @@ import (
 // its other chunks and mark this interval for review.
 var ErrNoWordAnnotations = errors.New("transcription returned no word annotations with timestamps")
 
+// ErrNoTranscriptText means Gemini completed a smart transcription request
+// without any text, as it does for audio with no speech.
+var ErrNoTranscriptText = errors.New("transcription returned no text")
+
+// smartSpeaker labels smart-mode text, which has no speaker attribution.
+const smartSpeaker = "Transcript"
+
+// smartTextUnits turns smart-mode text into one Untimed unit per line, so
+// paragraphs and list items stay separate segments. Smart mode returns no
+// timing, so every unit sits at offsetMS, the start of its request's audio.
+func smartTextUnits(text string, offsetMS int64) ([]TimedUnit, error) {
+	var units []TimedUnit
+	for line := range strings.SplitSeq(text, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			units = append(units, TimedUnit{
+				Text: line, Speaker: smartSpeaker, StartMS: offsetMS, EndMS: offsetMS,
+				Turn: true, Untimed: true,
+			})
+		}
+	}
+	if len(units) == 0 {
+		return nil, ErrNoTranscriptText
+	}
+	return units, nil
+}
+
 // parseTranscribeSegments groups word annotations into speaker turns, splitting
 // on sentence endings, pauses, and long utterances. Offsets are relative to the
 // uploaded audio.

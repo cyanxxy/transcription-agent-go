@@ -646,7 +646,7 @@ func (s *server) buildOptions(r *http.Request) []config.TranscriptionOption {
 	values := map[string]string{}
 	for _, key := range []string{
 		"model_name", "judge_model_name", "candidate_strategy", "service_tier",
-		"transcription_thinking_level", "judge_thinking_level", "use_judge_pipeline", "speech_review",
+		"transcription_thinking_level", "judge_thinking_level", "use_judge_pipeline", "speech_review", "transcription_mode",
 		"auto_format", "remove_fillers", "chunk_strategy", "chunk_duration_ms",
 		"chunk_overlap_ms", "chunk_concurrency", "skill_router", "agentic_mode",
 	} {
@@ -699,6 +699,9 @@ func (s *server) buildOptionsFromValues(values map[string]string) []config.Trans
 	}
 	if v := values["use_judge_pipeline"]; v != "" {
 		add(config.WithUseJudgePipeline(parseBool(v, true)))
+	}
+	if v := values["transcription_mode"]; v != "" {
+		add(config.WithTranscriptionMode(v))
 	}
 	if v := values["speech_review"]; v != "" {
 		add(config.WithSpeechReview(parseBool(v, false)))

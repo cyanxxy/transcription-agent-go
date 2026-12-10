@@ -9,7 +9,17 @@ import (
 	"strings"
 )
 
-const DefaultTranscriptionModel = "gemini-3.5-transcribe"
+const DefaultTranscriptionModel = "gemini-transcribe-1"
+
+// Gemini Transcribe modes. Verbatim returns the literal words with word
+// timing and speakers; smart returns cleaned, formatted text without them.
+const (
+	TranscriptionModeVerbatim = "verbatim"
+	TranscriptionModeSmart    = "smart"
+)
+
+// MaxCustomVocabularyTerms is Gemini Transcribe's custom_vocabulary limit.
+const MaxCustomVocabularyTerms = 1000
 const MetaTranscriptionModel = "muse-voice-transcribe-1.0"
 const MicrosoftTranscriptionModel = "MAI-Transcribe-2"
 
@@ -22,15 +32,18 @@ func IsDirectSpeechModel(model string) bool {
 
 const DefaultJudgeModel = "gemini-4-hydrogen"
 
-// Chunk durations used when a run does not set one. Gemini 3.5 Transcribe
-// accepts 30 minutes per request with diarization and word timestamps, and
-// each request labels speakers independently, so fewer, longer chunks keep
-// speakers consistent. 25 minutes leaves room for the overlap and for
-// adaptive silence boundaries. Review-pipeline models compare candidates per
-// span and keep short chunks.
+// Chunk durations used when a run does not set one. Gemini Transcribe 1
+// accepts 15 minutes per request with diarization, and each request labels
+// speakers independently, so fewer, longer chunks keep speakers consistent.
+// 14 minutes leaves room for adaptive silence boundaries. Smart mode has no
+// diarization, so it is bounded only by how long one synchronous request
+// should run. Review-pipeline models compare candidates per span and keep
+// short chunks.
 const (
 	DefaultChunkDurationMS           = 120000
-	TranscribeDefaultChunkDurationMS = 1500000
+	TranscribeDefaultChunkDurationMS = 840000
+	TranscribeMaxChunkDurationMS     = 900000
+	SmartDefaultChunkDurationMS      = 1500000
 )
 
 // SupportedGeminiModels is the allow-list of Gemini model identifiers.
@@ -44,6 +57,7 @@ var SupportedGeminiModels = map[string]struct{}{
 // GeminiModelAliases redirects retired model names to their replacements, so
 // saved settings and scripts keep working.
 var GeminiModelAliases = map[string]string{
+	"gemini-3.5-transcribe":         DefaultTranscriptionModel,
 	"gemini-3.8-flash":              "gemini-4-hydrogen",
 	"gemini-3-flash-preview":        "gemini-4-hydrogen",
 	"gemini-3.1-flash-lite":         "gemini-3.5-flash-lite",
@@ -52,7 +66,7 @@ var GeminiModelAliases = map[string]string{
 
 // GeminiModelLabels are the human-friendly labels for each model.
 var GeminiModelLabels = map[string]string{
-	DefaultTranscriptionModel: "Gemini 3.5 Transcribe",
+	DefaultTranscriptionModel: "Gemini Transcribe 1",
 	"gemini-3.5-flash-lite":   "Gemini 3.5 Flash-Lite",
 	"gemini-4-hydrogen":       "Gemini 4 Hydrogen",
 	"gemini-4-argon":          "Gemini 4 Argon",
@@ -164,7 +178,13 @@ type TranscriptionDeps struct {
 	// LanguageCodes are per-run BCP-47 hints from the user's context. They
 	// are sent as transcription_config.language_codes to Gemini Transcribe
 	// and as the forced language to MAI-Transcribe-2 when exactly one is set.
-	LanguageCodes              []string
+	LanguageCodes []string
+	// TranscriptionMode is the Gemini Transcribe mode: verbatim (default) or
+	// smart. Smart text has no timestamps or speakers.
+	TranscriptionMode string
+	// CustomVocabulary is sent as transcription_config.custom_vocabulary to
+	// Gemini Transcribe; it comes from the run's names, terms, and keywords.
+	CustomVocabulary           []string
 	CandidateStrategy          string
 	MaxFileSizeMB              int
 	ChunkDurationMS            int
@@ -242,10 +262,27 @@ func NewTranscriptionDeps(apiKey string, opts ...TranscriptionOption) (*Transcri
 	d.ModelName = NormalizeGeminiModelName(d.ModelName)
 	d.JudgeModelName = NormalizeGeminiModelName(d.JudgeModelName)
 	d.ServiceTier = NormalizeServiceTier(d.ServiceTier)
+	d.TranscriptionMode = strings.TrimSpace(strings.ToLower(d.TranscriptionMode))
+	if d.TranscriptionMode == "" {
+		d.TranscriptionMode = TranscriptionModeVerbatim
+	}
+	if d.TranscriptionMode != TranscriptionModeVerbatim && d.TranscriptionMode != TranscriptionModeSmart {
+		return nil, fmt.Errorf("unsupported transcription_mode: %s (supported: smart, verbatim)", d.TranscriptionMode)
+	}
+	smart := d.TranscriptionMode == TranscriptionModeSmart
+	if smart && d.ModelName != DefaultTranscriptionModel {
+		return nil, fmt.Errorf("transcription_mode smart is only available with %s", DefaultTranscriptionModel)
+	}
+	if smart && d.SpeechReview {
+		return nil, fmt.Errorf("transcription_mode smart has no timestamps or speakers and cannot be combined with speech_review")
+	}
 	if d.ChunkDurationMS == 0 {
 		d.ChunkDurationMS = DefaultChunkDurationMS
 		if d.ModelName == DefaultTranscriptionModel {
 			d.ChunkDurationMS = TranscribeDefaultChunkDurationMS
+			if smart {
+				d.ChunkDurationMS = SmartDefaultChunkDurationMS
+			}
 		}
 	}
 	if _, ok := SupportedGeminiModels[d.ModelName]; !ok && !IsExternalSpeechModel(d.ModelName) {
@@ -286,15 +323,19 @@ func NewTranscriptionDeps(apiKey string, opts ...TranscriptionOption) (*Transcri
 	if d.ChunkDurationMS < 10000 || d.ChunkDurationMS > 3600000 {
 		return nil, fmt.Errorf("chunk_duration_ms must be between 10000 and 3600000")
 	}
-	if d.ModelName == DefaultTranscriptionModel {
-		maxChunkMS := 1800000
+	if d.ModelName == DefaultTranscriptionModel && !smart {
+		maxChunkMS := TranscribeMaxChunkDurationMS
 		// Adaptive silence boundaries may extend a chunk by up to 30 seconds.
 		if d.ChunkStrategy == "adaptive" {
 			maxChunkMS -= 30000
 		}
 		if d.ChunkDurationMS > maxChunkMS {
-			return nil, fmt.Errorf("gemini-3.5-transcribe chunk_duration_ms must not exceed %d with %s chunking", maxChunkMS, d.ChunkStrategy)
+			return nil, fmt.Errorf("%s chunk_duration_ms must not exceed %d with %s chunking in verbatim mode", DefaultTranscriptionModel, maxChunkMS, d.ChunkStrategy)
 		}
+	}
+	if smart {
+		// Smart text has no word timing to deduplicate overlapping audio.
+		d.ChunkOverlapMS = 0
 	}
 	if IsExternalSpeechModel(d.ModelName) {
 		// Meta documents 10 minutes per request. Microsoft publishes no number,
@@ -528,6 +569,11 @@ func WithAzureSpeech(key, endpoint string) TranscriptionOption {
 			d.AzureSpeechEndpoint = strings.TrimSpace(endpoint)
 		}
 	}
+}
+
+// WithTranscriptionMode selects Gemini Transcribe's verbatim or smart mode.
+func WithTranscriptionMode(mode string) TranscriptionOption {
+	return func(d *TranscriptionDeps) { d.TranscriptionMode = mode }
 }
 
 // WithSpeechReview opts speech models into the review pipeline.

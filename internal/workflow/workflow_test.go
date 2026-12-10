@@ -423,10 +423,14 @@ func TestTranscribeEndToEndDirectPipeline(t *testing.T) {
 	for _, tc := range []struct {
 		name, duration string
 		emptyFirst     bool
+		smart          bool
 	}{
-		{"2seconds", "2", false},
-		{"22seconds", "22", false},
-		{"22seconds-empty-chunk", "22", true},
+		{"2seconds", "2", false, false},
+		{"22seconds", "22", false, false},
+		{"22seconds-empty-chunk", "22", true, false},
+		{"2seconds-smart", "2", false, true},
+		{"22seconds-smart", "22", false, true},
+		{"22seconds-smart-empty-chunk", "22", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tmp := t.TempDir()
@@ -490,8 +494,15 @@ func TestTranscribeEndToEndDirectPipeline(t *testing.T) {
 				if req.Model != config.DefaultTranscriptionModel || req.GenerationConfig.TranscriptionConfig == nil {
 					t.Errorf("unexpected transcription request: %#v", req)
 				}
+				if mode := req.GenerationConfig.TranscriptionConfig.Mode; tc.smart != (mode.Type == "smart") || tc.smart != (mode.DiarizationMode == "" && mode.TimestampGranularities == nil) {
+					t.Errorf("unexpected transcription mode: %#v", mode)
+				}
 				if tc.emptyFirst && requestNumber == 1 {
 					_, _ = w.Write([]byte(`{"id":"transcribe","status":"completed","steps":[]}`))
+					return
+				}
+				if tc.smart {
+					_, _ = w.Write([]byte(`{"id":"transcribe","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Hello world.\n\n1. First item"}]}]}`))
 					return
 				}
 				_, _ = w.Write([]byte(`{"id":"transcribe","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Hello world","annotations":[{"type":"word_info","text":"Hello","speaker":"spk_1","start_offset":"0.1s","end_offset":"0.4s"},{"type":"word_info","text":"world","speaker":"spk_1","start_offset":"0.5s","end_offset":"0.9s"}]}]}]}`))
@@ -503,6 +514,7 @@ func TestTranscribeEndToEndDirectPipeline(t *testing.T) {
 				config.WithUseJudgePipeline(true), config.WithAgenticMode(true), config.WithUseSkillRouter(true),
 				config.WithChunkConcurrency(3), config.WithChunkDurationMS(10000),
 				config.WithTempDir(t.TempDir()),
+				config.WithTranscriptionMode(map[bool]string{true: "smart", false: "verbatim"}[tc.smart]),
 			)
 			if err != nil {
 				t.Fatal(err)
@@ -518,6 +530,34 @@ func TestTranscribeEndToEndDirectPipeline(t *testing.T) {
 			}
 			if len(res.Segments) < 1 {
 				t.Fatalf("expected at least one segment, got %d", len(res.Segments))
+			}
+			if res.PlainText() != tc.smart {
+				t.Errorf("transcription mode = %q, smart = %v", res.TranscriptionMode, tc.smart)
+			}
+			if tc.smart {
+				// Each chunk yields two lines; smart text is never deduplicated
+				// across chunks, so chunks must not overlap.
+				lines := 0
+				for _, seg := range res.Segments {
+					if seg.Speaker == "Transcript" {
+						lines++
+						if seg.Start != nil || seg.End != nil {
+							t.Errorf("smart segment has timing: %#v", seg)
+						}
+					}
+				}
+				want := 2 * max(res.Metadata.ChunkCount, 1)
+				if tc.emptyFirst {
+					want -= 2
+				}
+				if lines != want {
+					t.Fatalf("smart lines = %d, want %d: %#v", lines, want, res.Segments)
+				}
+				for _, chunk := range res.Metadata.Chunks {
+					if chunk.OverlapSeconds != 0 {
+						t.Errorf("smart chunk overlaps: %#v", chunk)
+					}
+				}
 			}
 			if !strings.Contains(res.Segments[0].Text, "Hello") {
 				if !tc.emptyFirst {

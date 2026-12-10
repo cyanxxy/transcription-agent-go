@@ -19,6 +19,12 @@ func renderDOCX(result *models.TranscriptResult, segments []models.TranscriptSeg
 	if summary := documentSummary(result, segments); summary != "" {
 		body.WriteString(paragraph("Subtitle", run(summary, runStyle{})))
 	}
+	if result.PlainText() {
+		for _, line := range plainLines(segments) {
+			body.WriteString(paragraph("", run(line, runStyle{})))
+		}
+		segments = nil
+	}
 	for _, t := range speakerTurns(segments) {
 		heading := run(t.speaker, runStyle{bold: true})
 		if opts.IncludeTimestamps {

@@ -260,6 +260,8 @@ func (w *Workflow) Transcribe(ctx context.Context, in TranscribeInput) (*models.
 		contextPrompt = agents.BuildContextPromptWithSkills(*userCtx, reg)
 		speakerNames = append(speakerNames, userCtx.SpeakerNames...)
 		runDeps.LanguageCodes = append([]string(nil), userCtx.LanguageCodes...)
+		vocabulary := dedupePreservingOrder(append(append([]string(nil), userCtx.TechnicalTerms...), userCtx.Keywords...))
+		runDeps.CustomVocabulary = vocabulary[:min(len(vocabulary), config.MaxCustomVocabularyTerms)]
 	}
 	customPrompt := in.CustomPrompt
 	if contextPrompt != "" {
@@ -345,12 +347,17 @@ func (w *Workflow) Transcribe(ctx context.Context, in TranscribeInput) (*models.
 	if in.RunFinished != nil {
 		in.RunFinished(agentRun)
 	}
+	transcriptionMode := ""
+	if runDeps.TranscriptionMode == config.TranscriptionModeSmart {
+		transcriptionMode = runDeps.TranscriptionMode
+	}
 	result := &models.TranscriptResult{
 		Segments:                  finalSegments,
 		Metadata:                  metadata,
 		Quality:                   quality,
 		ProcessingTime:            time.Since(start).Seconds(),
 		ModelUsed:                 runDeps.ModelName,
+		TranscriptionMode:         transcriptionMode,
 		CreatedAt:                 time.Now().UTC(),
 		Edited:                    resultEdited,
 		TimestampsCorrected:       timestampsCorrected,
@@ -1619,7 +1626,7 @@ func (w *Workflow) runDirectPipeline(
 					ChunkInfo:            &agents.ChunkInfo{Index: chunk.Index, StartMS: chunk.StartMS, EndMS: chunk.EndMS, DurationMS: chunk.DurationMS},
 					AudioDurationSeconds: float64(chunk.DurationMS) / 1000,
 				})
-				if errors.Is(err, agents.ErrNoWordAnnotations) {
+				if errors.Is(err, agents.ErrNoWordAnnotations) || errors.Is(err, agents.ErrNoTranscriptText) {
 					// A chunk of silence legitimately has no speech; only flag
 					// chunks with audible content that produced no transcript.
 					if silent, serr := audio.IsSilent(ctx, chunk.Path); serr == nil && silent {

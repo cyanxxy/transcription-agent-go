@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/csv"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"strings"
@@ -93,10 +94,24 @@ func DefaultOptions() Options {
 	return Options{IncludeTimestamps: true, Title: "Transcript"}
 }
 
-// Render produces the transcript in the requested format.
+// ErrNoTiming means the format needs timing the transcript does not have.
+var ErrNoTiming = errors.New("this transcript has no timing; export it as txt, md, docx, csv, or json")
+
+// NeedsTiming reports whether a format is built from segment timing.
+func NeedsTiming(format Format) bool {
+	return format == SRT || format == VTT
+}
+
+// Render produces the transcript in the requested format. A plain-text
+// transcript (see TranscriptResult.PlainText) is written as a document: its
+// lines carry no speaker labels or timestamps, and subtitle formats fail with
+// ErrNoTiming.
 func Render(result *models.TranscriptResult, format Format, opts Options) ([]byte, error) {
 	if result == nil {
 		return nil, fmt.Errorf("no transcript to export")
+	}
+	if result.PlainText() && NeedsTiming(format) {
+		return nil, ErrNoTiming
 	}
 	if strings.TrimSpace(opts.Title) == "" {
 		opts.Title = "Transcript"
@@ -104,6 +119,9 @@ func Render(result *models.TranscriptResult, format Format, opts Options) ([]byt
 	segments := renameSpeakers(result.Segments, opts.SpeakerNames)
 	switch format {
 	case TXT:
+		if result.PlainText() {
+			return []byte(strings.Join(plainLines(segments), "\n") + "\n"), nil
+		}
 		return renderText(segments, opts), nil
 	case Markdown:
 		return renderMarkdown(result, segments, opts), nil
@@ -172,6 +190,17 @@ func speakerTurns(segments []models.TranscriptSegment) []turn {
 	return turns
 }
 
+// plainLines returns the non-empty lines of a plain-text transcript.
+func plainLines(segments []models.TranscriptSegment) []string {
+	lines := make([]string, 0, len(segments))
+	for _, seg := range segments {
+		if text := strings.TrimSpace(seg.Text); text != "" {
+			lines = append(lines, text)
+		}
+	}
+	return lines
+}
+
 func renderText(segments []models.TranscriptSegment, opts Options) []byte {
 	var b strings.Builder
 	if opts.IncludeTimestamps {
@@ -194,6 +223,10 @@ func renderMarkdown(result *models.TranscriptResult, segments []models.Transcrip
 	fmt.Fprintf(&b, "# %s\n\n", escapeMarkdown(opts.Title))
 	if summary := documentSummary(result, segments); summary != "" {
 		fmt.Fprintf(&b, "_%s_\n\n", summary)
+	}
+	if result.PlainText() {
+		// Numbered and dashed list markers survive escaping, so lists render.
+		return []byte(b.String() + escapeMarkdown(strings.Join(plainLines(segments), "\n\n")) + "\n")
 	}
 	for _, t := range speakerTurns(segments) {
 		if opts.IncludeTimestamps {
@@ -222,7 +255,7 @@ func documentSummary(result *models.TranscriptResult, segments []models.Transcri
 	}
 	speakers := map[string]bool{}
 	for _, seg := range segments {
-		if seg.Speaker != untranscribedSpeaker {
+		if seg.Speaker != untranscribedSpeaker && !result.PlainText() {
 			speakers[seg.Speaker] = true
 		}
 	}

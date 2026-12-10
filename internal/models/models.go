@@ -480,11 +480,14 @@ type AgentRun struct {
 
 // TranscriptResult is the final pipeline output.
 type TranscriptResult struct {
-	Segments                  []TranscriptSegment   `json:"segments"`
-	Metadata                  AudioMetadata         `json:"metadata"`
-	Quality                   TranscriptQuality     `json:"quality"`
-	ProcessingTime            float64               `json:"processing_time"`
-	ModelUsed                 string                `json:"model_used"`
+	Segments       []TranscriptSegment `json:"segments"`
+	Metadata       AudioMetadata       `json:"metadata"`
+	Quality        TranscriptQuality   `json:"quality"`
+	ProcessingTime float64             `json:"processing_time"`
+	ModelUsed      string              `json:"model_used"`
+	// TranscriptionMode is "smart" for Gemini Transcribe's cleaned-up text,
+	// which has no speakers or timing; it is empty otherwise.
+	TranscriptionMode         string                `json:"transcription_mode,omitempty"`
 	CreatedAt                 time.Time             `json:"created_at"`
 	Edited                    bool                  `json:"edited"`
 	TimestampsCorrected       bool                  `json:"timestamps_corrected"`
@@ -497,6 +500,12 @@ type TranscriptResult struct {
 	JudgeNotes                []string              `json:"judge_notes"`
 	JudgeToolUsage            []JudgeToolUsage      `json:"judge_tool_usage,omitempty"`
 	AgentRun                  *AgentRun             `json:"agent_run,omitempty"`
+}
+
+// PlainText reports whether the transcript is text only: its segments are
+// lines without speakers or timing, so they read as a document.
+func (r *TranscriptResult) PlainText() bool {
+	return r.TranscriptionMode == "smart"
 }
 
 // FullText returns the transcript without timestamps.

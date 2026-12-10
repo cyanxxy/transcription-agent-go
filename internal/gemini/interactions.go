@@ -17,7 +17,7 @@ import (
 
 // InteractionRequest is the REST body for POST /{api_version}/interactions.
 // Models and features absent from the v1 schema use v1beta, including
-// the Gemini 4 models and Gemini 3.5 Transcribe. Schema checked 2026-11-25:
+// the Gemini 4 models and Gemini Transcribe 1. Schema checked 2026-11-25:
 // https://ai.google.dev/static/api/interactions.openapi.json
 // Store is a pointer because omitting it selects the API default (true).
 type InteractionRequest struct {
@@ -55,15 +55,19 @@ type InteractionGenerationConfig struct {
 	ToolChoice          any                  `json:"tool_choice,omitempty"`
 }
 
-// TranscriptionConfig configures the dedicated speech model. Timestamps and
-// diarization require verbatim mode and cannot be combined with vocabulary
-// biasing (custom_vocabulary), so that field is not modeled. LanguageCodes
+// TranscriptionConfig configures the dedicated speech model. LanguageCodes
 // are BCP-47 hints; omitted means automatic detection with code switching.
+// CustomVocabulary biases recognition toward up to 1,000 terms and works in
+// both modes.
 type TranscriptionConfig struct {
-	Mode          TranscriptionMode `json:"mode"`
-	LanguageCodes []string          `json:"language_codes,omitempty"`
+	Mode             TranscriptionMode `json:"mode"`
+	LanguageCodes    []string          `json:"language_codes,omitempty"`
+	CustomVocabulary []string          `json:"custom_vocabulary,omitempty"`
 }
 
+// TranscriptionMode selects verbatim or smart transcription. Verbatim returns
+// the literal words and is the only mode with timestamps and diarization.
+// Smart returns cleaned, formatted text without word annotations.
 type TranscriptionMode struct {
 	Type                   string   `json:"type"`
 	DiarizationMode        string   `json:"diarization_mode,omitempty"`
