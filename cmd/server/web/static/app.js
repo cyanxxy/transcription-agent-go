@@ -6,14 +6,14 @@
   // ---- Static data -----------------------------------------------------------
   const MODELS = {
     'gemini-transcribe-1': { label: 'Gemini Transcribe 1', provider: 'gemini', direct: true, languages: true, modes: true },
-    'MAI-Transcribe-2': { label: 'Microsoft MAI-Transcribe-2', provider: 'microsoft', direct: true, languages: true },
+    'MAI-Transcribe-2.5': { label: 'Microsoft MAI-Transcribe-2.5', provider: 'microsoft', direct: true, languages: true },
     'muse-voice-transcribe-1.0': { label: 'Meta Muse Voice', provider: 'meta', direct: true, languages: false },
     'gemini-4-hydrogen': { label: 'Gemini 4 Hydrogen', provider: 'gemini', direct: false, languages: true },
     'gemini-3.5-flash-lite': { label: 'Gemini 3.5 Flash-Lite', provider: 'gemini', direct: false, languages: true },
-    'gemini-4-argon': { label: 'Gemini 4 Argon', provider: 'gemini', direct: false, languages: true },
+    'gemini-4-neon': { label: 'Gemini 4 Neon', provider: 'gemini', direct: false, languages: true },
   };
   // Saved settings can name a model that was replaced.
-  const REPLACED_MODELS = { 'gemini-3.8-flash': 'gemini-4-hydrogen', 'gemini-3.5-transcribe': 'gemini-transcribe-1' };
+  const REPLACED_MODELS = { 'gemini-3.8-flash': 'gemini-4-hydrogen', 'gemini-3.5-transcribe': 'gemini-transcribe-1', 'gemini-4-argon': 'gemini-4-neon', 'MAI-Transcribe-2': 'MAI-Transcribe-2.5' };
   // Thinking levels beyond low, medium, and high.
   const EXTRA_THINKING = { 'gemini-3.5-flash-lite': ['minimal'], 'gemini-4-hydrogen': ['xhigh'] };
   const PROVIDERS = { gemini: 'Gemini', microsoft: 'Microsoft', meta: 'Meta' };

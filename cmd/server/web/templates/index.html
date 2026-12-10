@@ -104,7 +104,7 @@
             </div>
             <div class="section" data-review-only hidden>
               <h2>Review</h2>
-              <label class="prop"><span class="prop-label">Judge</span><select class="prop-value" name="judge_model_name"><option value="gemini-4-hydrogen" selected>Gemini 4 Hydrogen</option><option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option><option value="gemini-4-argon">Gemini 4 Argon</option></select></label>
+              <label class="prop"><span class="prop-label">Judge</span><select class="prop-value" name="judge_model_name"><option value="gemini-4-hydrogen" selected>Gemini 4 Hydrogen</option><option value="gemini-3.5-flash-lite">Gemini 3.5 Flash-Lite</option><option value="gemini-4-neon">Gemini 4 Neon</option></select></label>
               <label class="prop"><span class="prop-label">Compare with</span><select class="prop-value" name="candidate_strategy"><option value="single_gemini">Nothing</option><option value="dual_gemini" selected>Second Gemini</option><option value="gemini_plus_parakeet">Parakeet</option></select></label>
               <label class="prop"><span class="prop-label">Format</span><select class="prop-value" name="expected_format"><option value="" selected>General</option><option value="meeting">Meeting</option><option value="interview">Interview</option><option value="lecture">Lecture</option><option value="podcast">Podcast</option><option value="legal">Legal</option><option value="medical">Medical</option><option value="technical">Technical</option></select></label>
               <label class="prop"><span class="prop-label">Thinking</span><select class="prop-value" name="transcription_thinking_level"><option value="minimal" data-extra-thinking>Minimal</option><option value="low">Low</option><option value="medium">Medium</option><option value="high" selected>High</option><option value="xhigh" data-extra-thinking>Extra high</option></select></label>
@@ -130,14 +130,14 @@
             <div role="radiogroup" aria-labelledby="group-speech">
               <p class="menu-label" id="group-speech">Transcribe once</p>
                   <label class="option"><input type="radio" name="model_name" value="gemini-transcribe-1" checked /><span class="option-body"><span class="option-name">Gemini Transcribe 1</span><span class="option-desc">Recommended. Word-level timing.</span></span><span class="option-note" data-key-badge="gemini" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
-                  <label class="option"><input type="radio" name="model_name" value="MAI-Transcribe-2" /><span class="option-body"><span class="option-name">Microsoft MAI-Transcribe-2</span><span class="option-desc">Speakers and word timing.</span></span><span class="option-note" data-key-badge="microsoft" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
+                  <label class="option"><input type="radio" name="model_name" value="MAI-Transcribe-2.5" /><span class="option-body"><span class="option-name">Microsoft MAI-Transcribe-2.5</span><span class="option-desc">Speakers and word timing.</span></span><span class="option-note" data-key-badge="microsoft" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
                   <label class="option"><input type="radio" name="model_name" value="muse-voice-transcribe-1.0" /><span class="option-body"><span class="option-name">Meta Muse Voice</span><span class="option-desc">Speaker turns, 10-minute chunks.</span></span><span class="option-note" data-key-badge="meta" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
             </div>
             <div role="radiogroup" aria-labelledby="group-review">
               <p class="menu-label" id="group-review">Compare and review</p>
                   <label class="option"><input type="radio" name="model_name" value="gemini-4-hydrogen" /><span class="option-body"><span class="option-name">Gemini 4 Hydrogen</span><span class="option-desc">Judges competing transcripts.</span></span><span class="option-note" data-key-badge="gemini" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
                   <label class="option"><input type="radio" name="model_name" value="gemini-3.5-flash-lite" /><span class="option-body"><span class="option-name">Gemini 3.5 Flash-Lite</span><span class="option-desc">The same review at lower cost.</span></span><span class="option-note" data-key-badge="gemini" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
-                  <label class="option"><input type="radio" name="model_name" value="gemini-4-argon" /><span class="option-body"><span class="option-name">Gemini 4 Argon</span><span class="option-desc">Hardest audio. Slowest, highest cost.</span></span><span class="option-note" data-key-badge="gemini" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
+                  <label class="option"><input type="radio" name="model_name" value="gemini-4-neon" /><span class="option-body"><span class="option-name">Gemini 4 Neon</span><span class="option-desc">Hardest audio. Deeper reasoning, higher cost.</span></span><span class="option-note" data-key-badge="gemini" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
             </div>
           </div>
 
@@ -376,7 +376,7 @@
         <div class="key-row-head">
           <div class="key-title">
             <span class="key-name">Microsoft Azure Speech</span>
-            <span class="key-use">MAI-Transcribe-2. Needs a Standard Speech resource in a supported region.</span>
+            <span class="key-use">MAI-Transcribe-2.5. Needs a Standard Speech resource in a supported region.</span>
           </div>
           <span class="key-status" data-status></span>
         </div>

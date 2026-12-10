@@ -33,7 +33,7 @@ func ValidateSpeechCredentials(d *config.TranscriptionDeps) error {
 		}
 	case config.MicrosoftTranscriptionModel:
 		if strings.TrimSpace(d.AzureSpeechKey) == "" {
-			return fmt.Errorf("microsoft MAI-Transcribe-2 requires AZURE_SPEECH_KEY")
+			return fmt.Errorf("microsoft MAI-Transcribe requires AZURE_SPEECH_KEY")
 		}
 		u, err := url.Parse(d.AzureSpeechEndpoint)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
@@ -79,7 +79,7 @@ func (a *TranscriptionAgent) runExternalSpeech(ctx context.Context, in Transcrib
 }
 
 // Requests follow Meta's official file cookbook and Azure Fast Transcription
-// api-version=2025-10-15 (MAI enhancedMode, checked 2026-11-25:
+// api-version=2025-10-15 (MAI enhancedMode, checked 2026-12-10:
 // https://learn.microsoft.com/azure/ai-services/speech-service/mai-transcribe). Multipart bodies stay on disk so
 // retries and parallel chunks do not duplicate entire recordings in memory.
 func transcribeSpeechWAV(ctx context.Context, d *config.TranscriptionDeps, path string, client *http.Client) ([]models.TranscriptSegment, error) {
@@ -101,7 +101,12 @@ func transcribeSpeechUnits(ctx context.Context, d *config.TranscriptionDeps, pat
 		key, header, auth = d.AzureSpeechKey, "Ocp-Apim-Subscription-Key", ""
 		field = "definition"
 		definition := map[string]any{"enhancedMode": map[string]any{"enabled": true, "model": d.ModelName, "modelOptions": map[string]any{"timestamps": "word", "transcribeStyle": "verbatim"}}, "diarization": map[string]any{"enabled": true}}
-		// MAI-Transcribe-2 accepts a single forced language and otherwise
+		// The run's terms bias recognition; they are hints, not forced
+		// output. MAI-Transcribe-2.5 accepts up to 10,000 words.
+		if len(d.CustomVocabulary) > 0 {
+			definition["phraseList"] = map[string]any{"phrases": d.CustomVocabulary}
+		}
+		// MAI-Transcribe accepts a single forced language and otherwise
 		// auto-detects (including code switching), so only one code is sent.
 		if len(d.LanguageCodes) == 1 {
 			if language := microsoftLanguage(d.LanguageCodes[0]); language != "" {
@@ -328,18 +333,18 @@ func parseSpeechUnits(model string, data []byte) ([]TimedUnit, error) {
 // https://learn.microsoft.com/azure/ai-services/speech-service/regions.
 const microsoftRegions = "centralindia, eastus, northeurope, southeastasia, swedencentral, westeurope, westus, westus2"
 
-// microsoftLanguages are the codes MAI-Transcribe-2 documents.
+// microsoftLanguages are the codes MAI-Transcribe-2.5 documents.
 var microsoftLanguages = func() map[string]struct{} {
 	set := map[string]struct{}{}
-	for _, code := range strings.Fields(`af ar as az bg bn bs ca cs da de el en es et fa fi fil fr gl
-		gu he hi hu hy id is it ja kk kn ko lt lv mk ml mr ms nb ne nl or pa pl pt ro ru sk sl sv sw
-		ta te th tr uk ur vi yue zh`) {
+	for _, code := range strings.Fields(`af ar as az bg bn bs ca cs cy da de el en es et fa fi fil fr
+		gl gu he hi hr hu hy id is it ja jv kk kn ko lt lv mk ml mr ms my nb ne nl or pa pl pt ro ru
+		sk sl sr sv sw ta te th tr uk ur vi yue zh`) {
 		set[code] = struct{}{}
 	}
 	return set
 }()
 
-// microsoftLanguage maps a BCP-47 code to the bare code MAI-Transcribe-2
+// microsoftLanguage maps a BCP-47 code to the bare code MAI-Transcribe
 // lists, or "" to leave detection automatic: forcing a language is a very
 // strong hint, so an unlisted or ambiguous one is not sent.
 func microsoftLanguage(code string) string {

@@ -22,7 +22,7 @@ func (f speechTransport) RoundTrip(r *http.Request) (*http.Response, error) { re
 func TestSpeechMultipartAndParsing(t *testing.T) {
 	for _, model := range []string{config.MetaTranscriptionModel, config.MicrosoftTranscriptionModel} {
 		t.Run(model, func(t *testing.T) {
-			d := &config.TranscriptionDeps{ModelName: model, MetaAPIKey: "meta-test", AzureSpeechKey: "azure-test", AzureSpeechEndpoint: "https://example.cognitiveservices.azure.com", TempDir: t.TempDir()}
+			d := &config.TranscriptionDeps{ModelName: model, MetaAPIKey: "meta-test", AzureSpeechKey: "azure-test", AzureSpeechEndpoint: "https://example.cognitiveservices.azure.com", TempDir: t.TempDir(), CustomVocabulary: []string{"Kubernetes", "Ana de Armas"}}
 			path := filepath.Join(d.TempDir, "audio.wav")
 			if err := os.WriteFile(path, []byte("RIFF-test-audio"), 0600); err != nil {
 				t.Fatal(err)
@@ -58,13 +58,17 @@ func TestSpeechMultipartAndParsing(t *testing.T) {
 					t.Fatal(err)
 				}
 				if model == config.MetaTranscriptionModel {
-					if options["mode"] != "DIARIZATION" || options["audioEncoding"] != "WAV" || options["model"] != model {
+					if options["mode"] != "DIARIZATION" || options["audioEncoding"] != "WAV" || options["model"] != model || options["phraseList"] != nil {
 						t.Fatal(options)
 					}
 				} else {
 					enhanced := options["enhancedMode"].(map[string]any)
 					if enhanced["enabled"] != true || enhanced["model"] != model || enhanced["modelOptions"].(map[string]any)["timestamps"] != "word" || options["diarization"].(map[string]any)["enabled"] != true {
 						t.Fatal(options)
+					}
+					phrases, _ := options["phraseList"].(map[string]any)["phrases"].([]any)
+					if len(phrases) != 2 || phrases[0] != "Kubernetes" || phrases[1] != "Ana de Armas" {
+						t.Fatalf("phraseList = %v", options["phraseList"])
 					}
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response)), Header: make(http.Header)}, nil
@@ -228,8 +232,8 @@ func TestMicrosoftMonologueAcrossSeam(t *testing.T) {
 }
 
 func TestMicrosoftLanguage(t *testing.T) {
-	if len(microsoftLanguages) != 60 {
-		t.Fatalf("%d languages, documentation lists 60", len(microsoftLanguages))
+	if len(microsoftLanguages) != 65 {
+		t.Fatalf("%d languages, documentation lists 65", len(microsoftLanguages))
 	}
 	for code, want := range map[string]string{
 		"en-US": "en", "nl": "nl", "nl-NL": "nl", "pt-BR": "pt", "es-419": "es", "fa-IR": "fa", "fil-PH": "fil", "tl-PH": "fil",

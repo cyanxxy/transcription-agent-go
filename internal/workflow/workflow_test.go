@@ -791,7 +791,7 @@ func TestExternalSpeechDirectWorkflow(t *testing.T) {
 	}
 }
 
-// A fake Azure that follows the documented MAI-Transcribe-2 contract hears a
+// A fake Azure that follows the documented MAI-Transcribe contract hears a
 // scripted conversation: each chunk reports only its own words, with phrases as
 // long as a speaker talks and speaker numbers assigned per request.
 func TestMicrosoftChunkedWorkflowKeepsEveryWordOnce(t *testing.T) {
@@ -841,7 +841,7 @@ func TestMicrosoftChunkedWorkflowKeepsEveryWordOnce(t *testing.T) {
 				} `json:"modelOptions"`
 			} `json:"enhancedMode"`
 		}
-		if err := decoder.Decode(&definition); err != nil || !definition.EnhancedMode.Enabled || definition.EnhancedMode.Model != "MAI-Transcribe-2" ||
+		if err := decoder.Decode(&definition); err != nil || !definition.EnhancedMode.Enabled || definition.EnhancedMode.Model != "MAI-Transcribe-2.5" ||
 			definition.EnhancedMode.ModelOptions.Timestamps != "word" || !definition.Diarization.Enabled || len(definition.Locales) != 1 || definition.Locales[0] != "en" {
 			t.Errorf("definition rejected: %+v %v", definition, err)
 			return reply(400, "")
