@@ -610,10 +610,10 @@ func TestGemini4HydrogenUsesBetaInteractions(t *testing.T) {
 	}
 }
 
-// Gemini 4 Argon's Interactions support is in preview, served from v1beta.
-func TestGemini4ArgonUsesBetaInteractions(t *testing.T) {
+// Google documents Gemini 4 Neon on the v1beta Interactions endpoint.
+func TestGemini4NeonUsesBetaInteractions(t *testing.T) {
 	for _, tier := range []string{"", "standard", "flex", "priority"} {
-		if got := interactionAPIVersion("gemini-4-argon", tier); got != "v1beta" {
+		if got := interactionAPIVersion("gemini-4-neon", tier); got != "v1beta" {
 			t.Errorf("tier %q uses %s", tier, got)
 		}
 	}

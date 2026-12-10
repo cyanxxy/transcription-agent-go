@@ -86,7 +86,7 @@ Keys are stored on the server with owner-only permissions and never reach the br
 | Model | Notes |
 |---|---|
 | `gemini-transcribe-1` | **Default.** Speakers and word timing, or cleaned-up text in [smart mode](#transcription-style) |
-| `MAI-Transcribe-2` | Microsoft (preview); needs a Standard Speech resource in a [supported region](https://learn.microsoft.com/azure/ai-services/speech-service/regions) |
+| `MAI-Transcribe-2.5` | Microsoft (preview); needs a Standard Speech resource in a [supported region](https://learn.microsoft.com/azure/ai-services/speech-service/regions). Limited to 100 hours of audio a day |
 | `muse-voice-transcribe-1.0` | Meta; speaker turns |
 
 **Compare and review.** For hard audio: several candidate transcripts per section, checked by a Gemini judge.
@@ -95,11 +95,11 @@ Keys are stored on the server with owner-only permissions and never reach the br
 |---|---|
 | `gemini-4-hydrogen` | The standard review pipeline |
 | `gemini-3.5-flash-lite` | The same review at lower cost |
-| `gemini-4-argon` | Deepest reasoning; slowest and most expensive, with no free tier |
+| `gemini-4-neon` | Deeper reasoning than Hydrogen; slower and more expensive, with no free tier |
 
 - A speech model can also be double-checked by the judge: **Double-check** in the web app, `--speech-review` in the CLI.
-- Any of the three review models can be the judge (`--judge-model`). Argon takes `low`, `medium`, or `high` thinking; Hydrogen also takes `xhigh`.
-- Retired names still work: `gemini-3.5-transcribe` selects Gemini Transcribe 1, and `gemini-3.8-flash` selects Hydrogen.
+- Any of the three review models can be the judge (`--judge-model`). Hydrogen and Neon take `low`, `medium`, `high`, or `xhigh` thinking; Flash-Lite takes `minimal` to `high`.
+- Retired names still work: `gemini-3.5-transcribe` selects Gemini Transcribe 1, `gemini-3.8-flash` selects Hydrogen, `gemini-4-argon` selects Neon, and `MAI-Transcribe-2` selects MAI-Transcribe-2.5.
 
 ### Transcription style
 
@@ -117,15 +117,22 @@ Smart mode cannot be combined with the judge.
 ```bash
 ./bin/transcriber-cli auth set gemini
 
-# Word-for-word transcript with named speakers
-./bin/transcriber-cli -i interview.m4a -o interview.docx \
-  --language-codes en-US --speakers "Alice,Bob"
+# Word-for-word transcript with named speakers and tricky terms
+./bin/transcriber-cli interview.m4a -o interview.docx \
+  --language-codes en-US --speakers "Alice,Bob" --terms "Kubernetes,Grafana"
 
 # Cleaned-up text
-./bin/transcriber-cli -i memo.m4a -o memo.md --mode smart
+./bin/transcriber-cli memo.m4a -o memo.md --mode smart
 ```
 
-The format follows the `-o` extension: `.txt` `.md` `.docx` `.srt` `.vtt` `.csv` `.json`. Run `./bin/transcriber-cli -h` for every option.
+The format follows the `-o` extension: `.txt` `.md` `.docx` `.srt` `.vtt` `.csv` `.json`. Without `-o`, the transcript goes to stdout and progress to stderr.
+
+- Options go before or after the audio file; one file per run.
+- `--terms` and `--keywords` are sent to Gemini Transcribe 1 and MAI-Transcribe-2.5 as a vocabulary list.
+- The input and output paths are checked before any audio is sent.
+- Ctrl-C stops the run; press it again to quit at once. Exit codes: `1` failed, `2` bad usage, `130` interrupted.
+
+Run `./bin/transcriber-cli -h` for every option.
 
 ## HTTP API
 

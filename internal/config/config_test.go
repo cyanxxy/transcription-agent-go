@@ -39,8 +39,8 @@ func TestThinkingLevelForOtherModels(t *testing.T) {
 		{"gemini-4-hydrogen", "minimal", "low"},
 		{"gemini-3.5-flash-lite", "xhigh", "high"},
 		{"gemini-3.5-flash-lite", "minimal", "minimal"},
-		{"gemini-4-argon", "xhigh", "high"},
-		{"gemini-4-argon", "medium", "medium"},
+		{"gemini-4-neon", "xhigh", "xhigh"},
+		{"gemini-4-neon", "minimal", "low"},
 	} {
 		if got := ThinkingLevelFor(c.model, c.level); got != c.want {
 			t.Errorf("ThinkingLevelFor(%q, %q) = %q, want %q", c.model, c.level, got, c.want)
@@ -48,13 +48,13 @@ func TestThinkingLevelForOtherModels(t *testing.T) {
 	}
 }
 
-func TestGemini4ArgonThinkingLevels(t *testing.T) {
+func TestGemini4NeonThinkingLevels(t *testing.T) {
 	for _, level := range []string{"minimal", "low", "medium", "high", "xhigh"} {
-		deps, err := NewTranscriptionDeps("test", WithModelName("gemini-4-argon"), WithJudgeModelName("gemini-4-argon"), WithThinkingLevels(level, level))
+		deps, err := NewTranscriptionDeps("test", WithModelName("gemini-4-neon"), WithJudgeModelName("gemini-4-neon"), WithThinkingLevels(level, level))
 		if deps != nil {
 			deps.Cleanup()
 		}
-		if (err != nil) != (level == "minimal" || level == "xhigh") {
+		if (err != nil) != (level == "minimal") {
 			t.Errorf("level=%s error=%v", level, err)
 		}
 	}
@@ -68,8 +68,8 @@ func TestCappedOutputTokens(t *testing.T) {
 	}{
 		{"gemini-4-hydrogen", 65536, 4096, 65536},
 		{"gemini-3.5-flash-lite", 65536, 4096, 4096},
-		{"gemini-4-argon", 65536, 4096, 32768},
-		{"gemini-4-argon", 16384, 4096, 16384},
+		{"gemini-4-neon", 65536, 4096, 65536},
+		{"gemini-4-neon", 16384, 4096, 16384},
 		{"gemini-4-hydrogen", 2048, 4096, 2048},
 	}
 	for _, c := range cases {
@@ -641,5 +641,21 @@ func TestTranscriptionModeDefaults(t *testing.T) {
 	}
 	if smart.UseJudgePipeline {
 		t.Fatal("smart mode must take the direct path")
+	}
+}
+
+func TestReplacedModelNamesStillWork(t *testing.T) {
+	for old, want := range map[string]string{
+		"gemini-4-argon":   "gemini-4-neon",
+		"MAI-Transcribe-2": MicrosoftTranscriptionModel,
+	} {
+		deps, err := NewTranscriptionDeps("test", WithModelName(old))
+		if err != nil {
+			t.Fatalf("%s: %v", old, err)
+		}
+		if deps.ModelName != want {
+			t.Errorf("%s resolved to %s, want %s", old, deps.ModelName, want)
+		}
+		deps.Cleanup()
 	}
 }

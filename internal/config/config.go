@@ -21,7 +21,7 @@ const (
 // MaxCustomVocabularyTerms is Gemini Transcribe's custom_vocabulary limit.
 const MaxCustomVocabularyTerms = 1000
 const MetaTranscriptionModel = "muse-voice-transcribe-1.0"
-const MicrosoftTranscriptionModel = "MAI-Transcribe-2"
+const MicrosoftTranscriptionModel = "MAI-Transcribe-2.5"
 
 func IsExternalSpeechModel(model string) bool {
 	return model == MetaTranscriptionModel || model == MicrosoftTranscriptionModel
@@ -51,12 +51,14 @@ var SupportedGeminiModels = map[string]struct{}{
 	DefaultTranscriptionModel: {},
 	"gemini-3.5-flash-lite":   {},
 	"gemini-4-hydrogen":       {},
-	"gemini-4-argon":          {},
+	"gemini-4-neon":           {},
 }
 
 // GeminiModelAliases redirects retired model names to their replacements, so
 // saved settings and scripts keep working.
 var GeminiModelAliases = map[string]string{
+	"gemini-4-argon":                "gemini-4-neon",
+	"MAI-Transcribe-2":              MicrosoftTranscriptionModel,
 	"gemini-3.5-transcribe":         DefaultTranscriptionModel,
 	"gemini-3.8-flash":              "gemini-4-hydrogen",
 	"gemini-3-flash-preview":        "gemini-4-hydrogen",
@@ -69,14 +71,14 @@ var GeminiModelLabels = map[string]string{
 	DefaultTranscriptionModel: "Gemini Transcribe 1",
 	"gemini-3.5-flash-lite":   "Gemini 3.5 Flash-Lite",
 	"gemini-4-hydrogen":       "Gemini 4 Hydrogen",
-	"gemini-4-argon":          "Gemini 4 Argon",
+	"gemini-4-neon":           "Gemini 4 Neon",
 }
 
 // GeminiModelThinkingLevels lists the legal thinking levels per model.
 var GeminiModelThinkingLevels = map[string]map[string]struct{}{
 	"gemini-3.5-flash-lite": {"minimal": {}, "low": {}, "medium": {}, "high": {}},
 	"gemini-4-hydrogen":     {"low": {}, "medium": {}, "high": {}, "xhigh": {}},
-	"gemini-4-argon":        {"low": {}, "medium": {}, "high": {}},
+	"gemini-4-neon":         {"low": {}, "medium": {}, "high": {}, "xhigh": {}},
 }
 
 // ThinkingLevelFor returns the level to send to model. A run's level is
@@ -97,11 +99,11 @@ func ThinkingLevelFor(model, level string) string {
 
 // GeminiModelMinOutputTokens raises small per-request output caps for models
 // whose thinking counts against max_output_tokens and runs long, so reasoning
-// does not crowd out the answer. Google recommends at least 32,768 for Gemini
-// 4 Argon and raising low caps to 65,536 for Gemini 4 Hydrogen.
+// does not crowd out the answer. Google recommends raising low caps to 65,536
+// for Gemini 4 Hydrogen and Gemini 4 Neon.
 var GeminiModelMinOutputTokens = map[string]int{
 	"gemini-4-hydrogen": 65536,
-	"gemini-4-argon":    32768,
+	"gemini-4-neon":     65536,
 }
 
 // CappedOutputTokens applies a request-specific output cap without dropping
@@ -177,13 +179,14 @@ type TranscriptionDeps struct {
 	JudgeModelName      string
 	// LanguageCodes are per-run BCP-47 hints from the user's context. They
 	// are sent as transcription_config.language_codes to Gemini Transcribe
-	// and as the forced language to MAI-Transcribe-2 when exactly one is set.
+	// and as the forced language to MAI-Transcribe when exactly one is set.
 	LanguageCodes []string
 	// TranscriptionMode is the Gemini Transcribe mode: verbatim (default) or
 	// smart. Smart text has no timestamps or speakers.
 	TranscriptionMode string
 	// CustomVocabulary is sent as transcription_config.custom_vocabulary to
-	// Gemini Transcribe; it comes from the run's names, terms, and keywords.
+	// Gemini Transcribe and as phraseList to MAI-Transcribe; it comes from
+	// the run's names, terms, and keywords.
 	CustomVocabulary           []string
 	CandidateStrategy          string
 	MaxFileSizeMB              int
