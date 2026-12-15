@@ -65,7 +65,7 @@ const (
 	defaultMaxConcurrency       = 4
 	defaultMaxQueued            = 12
 	defaultAgentMaxTokens       = 1_000_000
-	defaultMaxRunTime           = 30 * time.Minute
+	defaultMaxRunTime           = 2 * time.Hour
 )
 
 type server struct {
@@ -573,6 +573,10 @@ func (s *server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) handleCreateJob(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		s.listJobsHTTP(w, r)
+		return
+	}
 	s.createJobHTTP(w, r)
 }
 
@@ -648,7 +652,7 @@ func (s *server) buildOptions(r *http.Request) []config.TranscriptionOption {
 		"model_name", "judge_model_name", "candidate_strategy", "service_tier",
 		"transcription_thinking_level", "judge_thinking_level", "use_judge_pipeline", "speech_review", "transcription_mode",
 		"auto_format", "remove_fillers", "chunk_strategy", "chunk_duration_ms",
-		"chunk_overlap_ms", "chunk_concurrency", "skill_router", "agentic_mode",
+		"chunk_overlap_ms", "chunk_concurrency", "skill_router",
 	} {
 		if value := r.FormValue(key); value != "" {
 			values[key] = value
@@ -738,9 +742,6 @@ func (s *server) buildOptionsFromValues(values map[string]string) []config.Trans
 		routerOn = parseBool(v, s.skillRouter)
 	}
 	add(config.WithUseSkillRouter(routerOn))
-	if v := values["agentic_mode"]; v != "" {
-		add(config.WithAgenticMode(parseBool(v, true)))
-	}
 	return opts
 }
 

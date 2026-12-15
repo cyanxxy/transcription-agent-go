@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -71,7 +71,7 @@ func TestSpeechMultipartAndParsing(t *testing.T) {
 						t.Fatalf("phraseList = %v", options["phraseList"])
 					}
 				}
-				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(response)), Header: make(http.Header)}, nil
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(response)), Header: make(http.Header)}, nil
 			})}
 			segs, err := transcribeSpeechWAV(context.Background(), d, path, client)
 			if err != nil {
@@ -113,14 +113,14 @@ func TestSpeechRateLimitCancellationAndErrorRedaction(t *testing.T) {
 	client := &http.Client{Transport: speechTransport(func(r *http.Request) (*http.Response, error) {
 		r.Body.Close()
 		cancel()
-		return &http.Response{StatusCode: 429, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("secret-key"))}, nil
+		return &http.Response{StatusCode: http.StatusTooManyRequests, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("secret-key"))}, nil
 	})}
-	if _, err := transcribeSpeechWAV(ctx, d, path, client); err != context.Canceled {
-		t.Fatalf("got %v", err)
+	if _, err := transcribeSpeechWAV(ctx, d, path, client); !errors.Is(err, context.Canceled) {
+		t.Fatalf("transcribeSpeechWAV() error = %v, want context.Canceled", err)
 	}
 	client.Transport = speechTransport(func(r *http.Request) (*http.Response, error) {
 		r.Body.Close()
-		return &http.Response{StatusCode: 401, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("secret-key"))}, nil
+		return &http.Response{StatusCode: http.StatusUnauthorized, Header: make(http.Header), Body: io.NopCloser(strings.NewReader("secret-key"))}, nil
 	})
 	if _, err := transcribeSpeechWAV(context.Background(), d, path, client); err == nil || strings.Contains(err.Error(), "secret-key") {
 		t.Fatalf("unsafe/missing error: %v", err)
@@ -179,8 +179,8 @@ func TestMicrosoftWordsKeepDisplayText(t *testing.T) {
 				t.Errorf("%s: bad unit %+v", tc.name, unit)
 			}
 		}
-		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: unit texts = %q, want %q", tc.name, got, tc.want)
 		}
 		if units[0].StartMS != 1000 {
 			t.Errorf("%s: starts at %d", tc.name, units[0].StartMS)
@@ -226,8 +226,8 @@ func TestMicrosoftMonologueAcrossSeam(t *testing.T) {
 		"Speaker 2: Yes the budget for the bridge was approved last week by everyone on the board.",
 		"Speaker 1: Good.",
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %q\nwant %q", got, want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("segments =\n%q\nwant\n%q", got, want)
 	}
 }
 
@@ -297,7 +297,7 @@ func TestMicrosoftDefinitionIsPlainField(t *testing.T) {
 			t.Errorf("definition part = %v, %v", part, err)
 		}
 		body := `{"phrases":[` + phraseJSON("Hi.", 0, 0, "hi") + `]}`
-		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 	if _, err := transcribeSpeechWAV(context.Background(), d, path, client); err != nil {
 		t.Fatal(err)

@@ -4,7 +4,7 @@ Reference sidecar for the Go transcription pipeline.
 
 Reads one JSON request on stdin and writes one JSON response on stdout. The Go
 side invokes this script via `--parakeet-cmd "python3 tools/parakeet_sidecar.py"`
-when the user wants Parakeet (NeMo) candidates or post-judge alignment.
+when the user wants Parakeet (NeMo) second opinions or timestamp alignment.
 
 Request shape (transcribe):
     {

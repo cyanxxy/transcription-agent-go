@@ -15,6 +15,7 @@ import (
 // Format selects how slog renders records.
 type Format string
 
+// Log formats.
 const (
 	FormatJSON Format = "json"
 	FormatText Format = "text"

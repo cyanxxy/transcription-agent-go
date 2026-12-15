@@ -22,6 +22,7 @@ import (
 	"github.com/cyanxxy/transcription-agent-go/internal/models"
 )
 
+// MaxPlannedChunks is the most chunks one recording may be split into.
 const MaxPlannedChunks = 10000
 
 // Probe captures the bits of metadata we care about.
@@ -54,7 +55,7 @@ func ProbeFile(ctx context.Context, path string) (*Probe, error) {
 		return nil, fmt.Errorf("stat audio: %w", err)
 	}
 	if fileInfo.IsDir() {
-		return nil, fmt.Errorf("audio path is a directory")
+		return nil, errors.New("audio path is a directory")
 	}
 	cmd := exec.CommandContext(ctx, "ffprobe",
 		"-v", "error",
@@ -68,8 +69,9 @@ func ProbeFile(ctx context.Context, path string) (*Probe, error) {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		if ee, ok := err.(*exec.ExitError); ok {
-			return nil, fmt.Errorf("ffprobe failed: %s", strings.TrimSpace(string(ee.Stderr)))
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return nil, fmt.Errorf("ffprobe: %s", strings.TrimSpace(string(ee.Stderr)))
 		}
 		return nil, fmt.Errorf("ffprobe: %w", err)
 	}
@@ -102,7 +104,7 @@ func ProbeFile(ctx context.Context, path string) (*Probe, error) {
 		break
 	}
 	if !audioFound {
-		return nil, fmt.Errorf("ffprobe found no audio stream")
+		return nil, errors.New("ffprobe found no audio stream")
 	}
 	return probe, nil
 }
@@ -147,6 +149,7 @@ type Chunk struct {
 	BoundaryConfidence float64
 }
 
+// Chunk strategies and the kinds of boundary a chunk can end on.
 const (
 	ChunkStrategyFixed    = "fixed"
 	ChunkStrategyAdaptive = "adaptive"
@@ -196,7 +199,7 @@ func Analyze(ctx context.Context, path string, detectSilence bool) (*Analysis, e
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		return nil, fmt.Errorf("ffmpeg decode: %w: %s", err, lastLines(stderr.String(), 5))
+		return nil, fmt.Errorf("ffmpeg decode: %s: %w", lastLines(stderr.String(), 5), err)
 	}
 	durationMS := parseProgressDurationMS(stdout)
 	if durationMS <= 0 {
@@ -280,18 +283,18 @@ func ExtractChunks(ctx context.Context, path, dstDir string, plan []Chunk) ([]Ch
 // smaller overlap around clean silence cuts. Fixed mode mirrors ChunkPlanCount.
 func PlanAdaptiveChunks(totalMS int, opts ChunkPlanOptions) ([]Chunk, error) {
 	if totalMS <= 0 {
-		return nil, fmt.Errorf("source has no duration")
+		return nil, errors.New("source has no duration")
 	}
 	durationMS := opts.DurationMS
 	overlapMS := opts.OverlapMS
 	if durationMS <= 0 {
-		return nil, fmt.Errorf("duration_ms must be > 0")
+		return nil, errors.New("duration_ms must be > 0")
 	}
 	if overlapMS < 0 {
-		return nil, fmt.Errorf("overlap_ms must be >= 0")
+		return nil, errors.New("overlap_ms must be >= 0")
 	}
 	if overlapMS >= durationMS {
-		return nil, fmt.Errorf("invalid chunking parameters: overlap >= duration")
+		return nil, errors.New("invalid chunking parameters: overlap >= duration")
 	}
 	plannedCount := ChunkPlanCount(totalMS, durationMS, overlapMS)
 	if plannedCount < 1 || plannedCount > MaxPlannedChunks {
@@ -436,7 +439,7 @@ func DetectSilence(ctx context.Context, path string) ([]SilenceSpan, error) {
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return nil, fmt.Errorf("ffmpeg silence detection: %w: %s", err, strings.TrimSpace(string(output)))
+		return nil, fmt.Errorf("ffmpeg silence detection: %s: %w", strings.TrimSpace(string(output)), err)
 	}
 	return ParseSilenceDetectOutput(output), nil
 }
@@ -467,6 +470,15 @@ func secondsStringToMS(s string) int {
 	return max(0, int(value*1000))
 }
 
+// ExtractClip writes the part of src between startMS and startMS+durationMS
+// to dst as 16 kHz mono WAV.
+func ExtractClip(ctx context.Context, src, dst string, startMS, durationMS int) error {
+	if startMS < 0 || durationMS <= 0 {
+		return fmt.Errorf("invalid clip range: start %dms, duration %dms", startMS, durationMS)
+	}
+	return extractChunk(ctx, src, dst, startMS, durationMS)
+}
+
 // extractChunk shells out to ffmpeg to slice a wav segment.
 func extractChunk(ctx context.Context, src, dst string, startMS, durationMS int) error {
 	args := []string{
@@ -485,7 +497,7 @@ func extractChunk(ctx context.Context, src, dst string, startMS, durationMS int)
 	cmd := exec.CommandContext(ctx, "ffmpeg", args...)
 	stderr, err := cmd.CombinedOutput()
 	if err != nil {
-		return fmt.Errorf("ffmpeg chunk: %w: %s", err, strings.TrimSpace(string(stderr)))
+		return fmt.Errorf("ffmpeg chunk: %s: %w", strings.TrimSpace(string(stderr)), err)
 	}
 	// ffmpeg exits 0 when seeking past the end of the stream and writes a
 	// header-only WAV. Surface that rather than uploading an empty chunk.
@@ -511,7 +523,7 @@ func wavDataBytes(path string) (int64, error) {
 		return 0, fmt.Errorf("read WAV header: %w", err)
 	}
 	if string(header[:4]) != "RIFF" || string(header[8:12]) != "WAVE" {
-		return 0, fmt.Errorf("not a RIFF/WAVE file")
+		return 0, errors.New("not a RIFF/WAVE file")
 	}
 	chunk := make([]byte, 8)
 	for {
@@ -556,11 +568,11 @@ func IsSilent(ctx context.Context, path string) (bool, error) {
 	cmd := exec.CommandContext(ctx, "ffmpeg", "-hide_banner", "-nostdin", "-nostats", "-i", path, "-vn", "-af", "volumedetect", "-f", "null", "-")
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return false, fmt.Errorf("ffmpeg volumedetect: %w: %s", err, lastLines(string(output), 5))
+		return false, fmt.Errorf("ffmpeg volumedetect: %s: %w", lastLines(string(output), 5), err)
 	}
 	match := maxVolumeRE.FindSubmatch(output)
 	if match == nil {
-		return false, fmt.Errorf("ffmpeg volumedetect reported no max_volume")
+		return false, errors.New("ffmpeg volumedetect reported no max_volume")
 	}
 	if string(match[1]) == "-inf" {
 		return true, nil

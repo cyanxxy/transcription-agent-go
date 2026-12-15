@@ -14,21 +14,6 @@ import (
 	"github.com/cyanxxy/transcription-agent-go/internal/models"
 )
 
-func TestMissingConfidenceIsNeutralForEscalation(t *testing.T) {
-	score := 92.0
-	candidate := models.TranscriptCandidate{
-		CandidateID: "primary", QualityScore: &score,
-		Segments: []models.TranscriptSegment{
-			{Timestamp: "[00:00:00]", Speaker: "S", Text: "Opening statement."},
-			{Timestamp: "[00:00:30]", Speaker: "S", Text: "Middle statement."},
-			{Timestamp: "[00:01:00]", Speaker: "S", Text: "Closing statement."},
-		},
-	}
-	if reason := candidateEscalationReason(candidate, 78, 65, 0); reason != "" {
-		t.Fatalf("absent optional confidence forced escalation: %s", reason)
-	}
-}
-
 func TestValidateCandidateSpecsRejectsDuplicateAndUnknownKinds(t *testing.T) {
 	if err := validateCandidateSpecs([]config.CandidateSpec{
 		{CandidateID: "same", Kind: "gemini", ModelName: "a"},
@@ -43,22 +28,6 @@ func TestValidateCandidateSpecsRejectsDuplicateAndUnknownKinds(t *testing.T) {
 		CandidateID: "typo", Kind: "gemini", ModelName: "gemini-does-not-exist",
 	}}); err == nil {
 		t.Fatal("unsupported Gemini model was accepted")
-	}
-}
-
-func TestProvenanceEvidenceUsesExactSpanAttempts(t *testing.T) {
-	spans := []models.SpanRun{{
-		SpanID: "span_0000", StartSeconds: 0, EndSeconds: 60,
-		Attempts: []models.CandidateAttempt{{AttemptID: "span_0000:gemini_a:1", CandidateID: "gemini_a"}},
-		Judge:    models.JudgeExecution{Method: "model", SelectedCandidateIDs: []string{"gemini_a"}},
-	}}
-	final := []models.TranscriptSegment{{Timestamp: "[00:00:10]", Speaker: "S", Text: "Final wording."}}
-	evidence, _, review := buildProvenanceEvidence(final, spans)
-	if len(evidence) != 1 || evidence[0].SpanID != "span_0000" || len(evidence[0].SourceAttemptIDs) != 1 || evidence[0].SourceAttemptIDs[0] != "span_0000:gemini_a:1" {
-		t.Fatalf("provenance was inferred instead of linked: %#v", evidence)
-	}
-	if review.Status != "not_required" {
-		t.Fatalf("model-backed span unexpectedly requires review: %#v", review)
 	}
 }
 
@@ -284,80 +253,66 @@ func TestInteractionActualUsageCannotSilentlyExceedBudget(t *testing.T) {
 	}
 }
 
-func TestRejudgeBudgetConsumptionIsAllOrNothing(t *testing.T) {
-	recorder := &runRecorder{run: models.AgentRun{Budget: models.AgentBudget{
-		MaxJudgeCalls: 1, MaxSpanEscalations: 2, JudgeCallsUsed: 1,
-	}}}
-	if recorder.consumeRejudge() {
-		t.Fatal("rejudge was admitted with an exhausted judge budget")
-	}
-	if recorder.run.Budget.SpanEscalationsUsed != 0 || recorder.run.Budget.JudgeCallsUsed != 1 {
-		t.Fatalf("failed paired consume mutated budget: %#v", recorder.run.Budget)
-	}
-	recorder.run.Budget.JudgeCallsUsed = 0
-	if !recorder.consumeRejudge() {
-		t.Fatal("rejudge was rejected with both budgets available")
-	}
-	if recorder.run.Budget.SpanEscalationsUsed != 1 || recorder.run.Budget.JudgeCallsUsed != 1 {
-		t.Fatalf("successful paired consume did not charge both budgets: %#v", recorder.run.Budget)
-	}
-}
-
-func TestBestValidCandidateUsesHighestAvailableQualityScore(t *testing.T) {
-	low, high := 62.0, 91.0
-	candidates := []models.TranscriptCandidate{
-		{CandidateID: "unscored"},
-		{CandidateID: "low", QualityScore: &low},
-		{CandidateID: "high", QualityScore: &high},
-	}
-	if got := bestValidCandidate(candidates).CandidateID; got != "high" {
-		t.Fatalf("best valid candidate = %q, want high", got)
-	}
-	if got := bestValidCandidate(candidates[:1]).CandidateID; got != "unscored" {
-		t.Fatalf("unscored fallback = %q, want first candidate", got)
-	}
-}
-
-func TestFinishAnnotatesPostJudgeTransformations(t *testing.T) {
+func TestFinishAnnotatesChangesMadeAfterReview(t *testing.T) {
 	recorder := &runRecorder{run: models.AgentRun{Plan: models.AgentPlan{PrimaryCandidateID: "a"}, HumanReview: models.HumanReview{Status: "not_required"}}}
 	source := []models.TranscriptSegment{{Timestamp: "[00:00:01]", Speaker: "S", Text: "hello  world"}}
-	spans := []models.SpanRun{{
-		SpanID: "span_0000", StartSeconds: 0, EndSeconds: 10, State: "judged",
-		Segments: source,
-		Attempts: []models.CandidateAttempt{{AttemptID: "span_0000:a:1", CandidateID: "a"}},
-		Judge:    models.JudgeExecution{Method: "model", SelectedCandidateIDs: []string{"a"}},
-	}}
-	recorder.setSpanRuns(spans)
-	recorder.setProvenance(source, spans)
+	evidence := []models.SegmentEvidence{{SegmentIndex: 0, SpanID: "span_0000", SourceCandidateIDs: []string{"a"}}}
+	recorder.setReviewResult(source, nil, evidence, nil, models.HumanReview{Status: "not_required"}, models.AgentOutcome{Finished: true})
 	final := []models.TranscriptSegment{{Timestamp: "[00:00:02]", Speaker: "S", Text: "hello world"}}
 	run := recorder.finish(final, nil, []string{"a"}, models.AgentRunCompleted)
 	if len(run.Evidence) != 1 || len(run.Evidence[0].Notes) != 2 {
-		t.Fatalf("post-judge transformations were not annotated: %#v", run.Evidence)
+		t.Fatalf("changes after the review were not annotated: %#v", run.Evidence)
+	}
+	if run.Agent == nil || !run.Agent.Finished || run.Status != models.AgentRunCompleted {
+		t.Fatalf("agent outcome or status lost: %#v", run)
 	}
 }
 
 func TestReduceSpanStateAllowsOnlyLegalTransitions(t *testing.T) {
 	state := "planned"
-	for _, next := range []string{"primary_complete", "evidence_complete", "judged", "rejudged"} {
+	for _, next := range []string{"transcribed", "second_opinion", "reviewed"} {
 		var err error
 		state, err = reduceSpanState(state, spanStateEvent{To: next})
 		if err != nil {
 			t.Fatalf("legal transition to %s failed: %v", next, err)
 		}
 	}
-	if _, err := reduceSpanState("planned", spanStateEvent{To: "judged"}); err == nil {
-		t.Fatal("illegal planned -> judged transition was accepted")
+	if _, err := reduceSpanState("planned", spanStateEvent{To: "reviewed"}); err == nil {
+		t.Fatal("illegal planned -> reviewed transition was accepted")
 	}
-	if _, err := reduceSpanState("rejudged", spanStateEvent{To: "judged"}); err == nil {
-		t.Fatal("recursive rejudge transition was accepted")
+	if _, err := reduceSpanState("reviewed", spanStateEvent{To: "second_opinion"}); err == nil {
+		t.Fatal("a finished span accepted more work")
 	}
-	for _, finalState := range []string{"judged", "degraded"} {
-		state, err := reduceSpanState("planned", spanStateEvent{To: "primary_complete"})
+	for _, finalState := range []string{"reviewed", "degraded"} {
+		state, err := reduceSpanState("planned", spanStateEvent{To: "transcribed"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if state, err = reduceSpanState(state, spanStateEvent{To: finalState}); err != nil || state != finalState {
-			t.Fatalf("primary_complete -> %s failed: state=%q err=%v", finalState, state, err)
+			t.Fatalf("transcribed -> %s failed: state=%q err=%v", finalState, state, err)
 		}
+	}
+}
+
+func TestReviewBudgetGrowsWithRecordingLength(t *testing.T) {
+	deps, err := config.NewTranscriptionDeps("key", config.WithModelName("gemini-4-neon"), config.WithTempDir(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	short := newRunRecorder(deps, deps.ResolveCandidateSpecs(), 1).run
+	long := newRunRecorder(deps, deps.ResolveCandidateSpecs(), 35).run
+	if short.Plan.Mode != "agent" || short.Plan.AgentModel != deps.JudgeModelName {
+		t.Fatalf("plan = %#v", short.Plan)
+	}
+	// Every section gets its first transcript, plus room for second opinions.
+	if short.Budget.MaxCandidateRuns != 3 || long.Budget.MaxCandidateRuns != 35+18 {
+		t.Fatalf("candidate runs: short=%d long=%d", short.Budget.MaxCandidateRuns, long.Budget.MaxCandidateRuns)
+	}
+	if long.Budget.MaxListens <= short.Budget.MaxListens {
+		t.Fatalf("listens did not grow: short=%d long=%d", short.Budget.MaxListens, long.Budget.MaxListens)
+	}
+	want := long.Budget.MaxCandidateRuns + long.Budget.MaxAgentTurns + long.Budget.MaxListens + 1
+	if long.Budget.MaxInteractionRequests != want {
+		t.Fatalf("interaction requests = %d, want %d", long.Budget.MaxInteractionRequests, want)
 	}
 }

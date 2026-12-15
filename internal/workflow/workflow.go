@@ -1,4 +1,6 @@
-// Package workflow implements the adaptive candidate, judge, and review runtime.
+// Package workflow runs a transcription: the direct path for speech models,
+// and for general-purpose models a first transcript followed by a review
+// agent that checks and corrects it within hard budgets.
 package workflow
 
 import (
@@ -19,7 +21,6 @@ import (
 	"github.com/cyanxxy/transcription-agent-go/internal/export"
 	"github.com/cyanxxy/transcription-agent-go/internal/gemini"
 	"github.com/cyanxxy/transcription-agent-go/internal/models"
-	"github.com/cyanxxy/transcription-agent-go/internal/obs"
 	"github.com/cyanxxy/transcription-agent-go/internal/skills"
 )
 
@@ -286,14 +287,14 @@ func (w *Workflow) Transcribe(ctx context.Context, in TranscribeInput) (*models.
 	)
 
 	if runDeps.UseJudgePipeline {
-		finalSegments, quality, timestampsCorrected, chunkMetadata, candidates,
-			selectedCandidateIDs, judgeNotes, judgeToolUsage, resultEdited, err = w.runJudgePipeline(
-			ctx, runDeps, tempPath, metadata, chunkPlan, customPrompt, speakerNames, in.Progress,
-		)
+		reviewed, err := w.runReviewPipeline(ctx, runDeps, tempPath, metadata, chunkPlan, specs, reg, customPrompt, speakerNames, in.Progress)
 		if err != nil {
 			w.setStatus(models.StatusError, in.Filename)
 			return nil, err
 		}
+		finalSegments, quality, timestampsCorrected = reviewed.segments, reviewed.quality, reviewed.timestampsCorrected
+		chunkMetadata, candidates, selectedCandidateIDs = reviewed.chunkMetadata, reviewed.candidates, reviewed.selectedIDs
+		judgeNotes, judgeToolUsage, resultEdited = reviewed.notes, reviewed.toolUsage, reviewed.cleanupApplied
 	} else {
 		finalSegments, chunkMetadata, err = w.runDirectPipeline(
 			ctx, runDeps, tempPath, metadata, chunkPlan, customPrompt, speakerNames, in.Progress,
@@ -396,18 +397,12 @@ func validateMinimumAudioTokenBudget(durationMS, chunkCount int, deps *config.Tr
 	case !deps.UseJudgePipeline:
 		// The direct pipeline always invokes only the configured primary model.
 		geminiRuns = 1
-	case deps.AgenticMode:
-		// Adaptive mode guarantees only its primary candidate. Independent
-		// candidates are conditional evidence-gathering steps, so including
-		// them would reject runs that can complete without escalation.
+	default:
+		// A reviewed run guarantees only its first transcript. Second
+		// opinions are the agent's choice, so counting them would reject
+		// runs that can complete without any.
 		if len(specs) > 0 && specs[0].Kind == "gemini" {
 			geminiRuns = 1
-		}
-	default:
-		for _, spec := range specs {
-			if spec.Kind == "gemini" {
-				geminiRuns++
-			}
 		}
 	}
 	if geminiRuns == 0 {
@@ -460,23 +455,6 @@ func (w *Workflow) createRunDeps() (*config.TranscriptionDeps, error) {
 	deps := w.Deps.Transcription.WithTempDir(runTemp)
 	deps.ApplyModelCapabilities()
 	return deps, nil
-}
-
-type judgedUnit struct {
-	finalSegments        []models.TranscriptSegment
-	candidates           []models.TranscriptCandidate
-	selectedCandidateIDs []string
-	judgeNotes           []string
-	judgeToolUsage       []models.JudgeToolUsage
-	containsGapMarker    bool
-	decisionMethod       string
-	rejudgeCount         int
-}
-
-type judgeChunkResult struct {
-	chunkLabel string
-	chunkInfo  *agents.ChunkInfo
-	result     judgedUnit
 }
 
 type candidateBucket struct {
@@ -578,412 +556,6 @@ func parallelMapOrdered[T any, R any](
 	return results, nil
 }
 
-func (w *Workflow) runJudgePipeline(
-	ctx context.Context,
-	deps *config.TranscriptionDeps,
-	audioPath string,
-	metadata models.AudioMetadata,
-	chunkPlan []audio.Chunk,
-	customPrompt string,
-	speakerNames []string,
-	progress ProgressFn,
-) (
-	finalSegments []models.TranscriptSegment,
-	quality models.TranscriptQuality,
-	timestampsCorrected bool,
-	chunkMetadata []models.AudioChunkMetadata,
-	candidates []models.TranscriptCandidate,
-	selectedCandidateIDs []string,
-	judgeNotes []string,
-	judgeToolUsage []models.JudgeToolUsage,
-	cleanupApplied bool,
-	err error,
-) {
-	if progress != nil {
-		progress("Generating transcript candidates...", 0.3)
-	}
-	var units []audio.Chunk
-	if metadata.NeedsChunking {
-		units, err = audio.ExtractChunks(ctx, audioPath, deps.TempDir, chunkPlan)
-		if err != nil {
-			return nil, models.TranscriptQuality{}, false, nil, nil, nil, nil, nil, false, err
-		}
-		chunkMetadata = chunkMetadataFromChunks(units)
-	} else {
-		units = []audio.Chunk{{
-			Path:       audioPath,
-			Index:      0,
-			StartMS:    0,
-			EndMS:      int(metadata.Duration * 1000),
-			DurationMS: int(metadata.Duration * 1000),
-		}}
-	}
-
-	unitResults, err := w.runJudgedUnits(ctx, deps, units, metadata, customPrompt, speakerNames, progress)
-	if err != nil {
-		return nil, models.TranscriptQuality{}, false, nil, nil, nil, nil, nil, false, err
-	}
-	recorder := recorderFromContext(ctx)
-	spanRuns, err := buildSpanRuns(unitResults, units)
-	if err != nil {
-		return nil, models.TranscriptQuality{}, false, nil, nil, nil, nil, nil, false, err
-	}
-	if metadata.NeedsChunking && deps.AgenticMode && deps.AgentGlobalReview {
-		var review *models.GlobalReviewDecision
-		var reviewErr error
-		if recorder == nil || recorder.consumeGlobalReview() {
-			review, reviewErr = agents.NewGlobalReviewAgent(w.Deps, w.Client).Run(ctx, spanRuns)
-		} else {
-			review = &models.GlobalReviewDecision{Verdict: "review_required", Reasons: []string{"Global-review budget exhausted."}, Method: "fallback_budget_exhausted"}
-		}
-		if reviewErr != nil {
-			return nil, models.TranscriptQuality{}, false, nil, nil, nil, nil, nil, false, reviewErr
-		}
-		if recorder != nil {
-			recorder.setGlobalReview(review)
-			recorder.recordStep("global_review_router", models.AgentStepCompleted, review.Verdict, strings.Join(review.Reasons, " "), review.RejudgeSpanIDs, nil)
-		}
-		judgeToolUsage = mergeJudgeToolUsage(judgeToolUsage, review.ToolUsage)
-		if review.Verdict == "rejudge" {
-			unresolved := make([]string, 0)
-			for _, spanID := range review.RejudgeSpanIDs {
-				index := spanIndex(spanID, len(unitResults))
-				if index < 0 {
-					unresolved = append(unresolved, spanID+" is not a known span")
-					continue
-				}
-				if recorder != nil && !recorder.consumeRejudge() {
-					reason := "Global reviewer requested " + spanID + " but the rejudge budget was exhausted."
-					judgeNotes = append(judgeNotes, reason)
-					unresolved = append(unresolved, reason)
-					continue
-				}
-				valid := validCandidatesForSpan(unitResults[index].result.candidates, units[index])
-				if len(valid) == 0 {
-					reason := spanID + " has no valid candidates for the requested rejudge."
-					judgeNotes = append(judgeNotes, reason)
-					unresolved = append(unresolved, reason)
-					continue
-				}
-				decision, rejudgeErr := agents.NewJudgeAgent(w.Deps, w.Client).WithSkills(w.activeSkills(deps)).Run(ctx, agents.JudgeInput{
-					Candidates: valid, ContextPrompt: customPrompt, SpeakerNames: speakerNames,
-					ChunkLabel: unitResults[index].chunkLabel + " final bounded rejudge",
-				})
-				if rejudgeErr != nil {
-					if errors.Is(rejudgeErr, context.Canceled) || errors.Is(rejudgeErr, context.DeadlineExceeded) {
-						return nil, models.TranscriptQuality{}, false, nil, nil, nil, nil, nil, false, rejudgeErr
-					}
-					reason := spanID + " rejudge failed: " + rejudgeErr.Error()
-					judgeNotes = append(judgeNotes, reason)
-					unresolved = append(unresolved, reason)
-					continue
-				}
-				if err := validateSegmentsForChunk(decision.Segments, units[index]); err != nil {
-					reason := spanID + " rejudge rejected: " + err.Error()
-					judgeNotes = append(judgeNotes, reason)
-					unresolved = append(unresolved, reason)
-					continue
-				}
-				unitResults[index].result.finalSegments = decision.Segments
-				unitResults[index].result.selectedCandidateIDs = decision.SelectedCandidateIDs
-				unitResults[index].result.judgeNotes = append(unitResults[index].result.judgeNotes, "Global review rejudge: "+strings.Join(decision.ProcessingNotes, " "))
-				unitResults[index].result.judgeToolUsage = mergeJudgeToolUsage(unitResults[index].result.judgeToolUsage, decision.ToolUsage)
-				unitResults[index].result.decisionMethod = decision.DecisionMethod
-				unitResults[index].result.rejudgeCount = 1
-			}
-			if len(unresolved) > 0 {
-				review.Verdict = "review_required"
-				review.Method = "model_with_unresolved_rejudge"
-				review.Reasons = dedupePreservingOrder(append(review.Reasons, unresolved...))
-				if recorder != nil {
-					recorder.setGlobalReview(review)
-				}
-			}
-			spanRuns, err = buildSpanRuns(unitResults, units)
-			if err != nil {
-				return nil, models.TranscriptQuality{}, false, nil, nil, nil, nil, nil, false, err
-			}
-		}
-	}
-	if recorder != nil {
-		recorder.setSpanRuns(spanRuns)
-	}
-
-	judgedChunks := make([][]models.TranscriptSegment, 0, len(unitResults))
-	candidateBuckets := make(map[string]*candidateBucket)
-	for _, unitResult := range unitResults {
-		result := unitResult.result
-		chunkLabel := unitResult.chunkLabel
-		if result.containsGapMarker {
-			if !metadata.NeedsChunking {
-				notes := result.judgeNotes
-				if len(notes) == 0 {
-					notes = []string{"No candidate transcription produced segments for the full audio file."}
-				}
-				return nil, models.TranscriptQuality{}, false, nil, nil, nil, nil, nil, false, errors.New(strings.Join(notes, " "))
-			}
-			gap := buildGapMarker(unitResult.chunkInfo, chunkLabel)
-			judgedChunks = append(judgedChunks, []models.TranscriptSegment{gap})
-			judgeNotes = append(judgeNotes, fmt.Sprintf("%s: no candidate produced transcript segments; inserted a gap marker at %s.", chunkLabel, gap.Timestamp))
-		} else {
-			judgedChunks = append(judgedChunks, result.finalSegments)
-		}
-
-		selectedCandidateIDs = append(selectedCandidateIDs, result.selectedCandidateIDs...)
-		judgeToolUsage = mergeJudgeToolUsage(judgeToolUsage, result.judgeToolUsage)
-		if metadata.NeedsChunking {
-			for _, n := range result.judgeNotes {
-				judgeNotes = append(judgeNotes, fmt.Sprintf("%s: %s", chunkLabel, n))
-			}
-		} else {
-			judgeNotes = append(judgeNotes, result.judgeNotes...)
-		}
-
-		for _, c := range result.candidates {
-			bucket, ok := candidateBuckets[c.CandidateID]
-			if !ok {
-				clone := c
-				clone.Segments = nil
-				clone.QualityScore = nil
-				clone.Notes = nil
-				bucket = &candidateBucket{candidate: clone}
-				candidateBuckets[c.CandidateID] = bucket
-			}
-			bucket.chunks = append(bucket.chunks, c.Segments)
-			bucket.notes = append(bucket.notes, c.Notes...)
-		}
-	}
-
-	if metadata.NeedsChunking {
-		finalSegments = agents.MergeChunks(judgedChunks)
-		repaired, repairNotes := agents.RepairChunkBoundaries(finalSegments, chunkBoundarySeconds(units))
-		finalSegments = repaired
-		judgeNotes = append(judgeNotes, repairNotes...)
-	} else if len(judgedChunks) > 0 {
-		finalSegments = judgedChunks[0]
-	}
-
-	candidates = w.mergeCandidateBuckets(candidateBuckets, speakerNames, metadata.Duration)
-
-	if len(speakerNames) > 0 && len(finalSegments) > 0 {
-		finalSegments = agents.MapSpeakersToContext(finalSegments, speakerNames)
-	}
-	if recorder != nil {
-		// Freeze source evidence before timestamp alignment or output cleanup can
-		// change the final representation.
-		recorder.setProvenance(finalSegments, spanRuns)
-	}
-
-	finalSegments, timestampsCorrected, timestampNotes, err := w.reviewTimestamps(ctx, audioPath, metadata, finalSegments)
-	if err != nil {
-		return nil, models.TranscriptQuality{}, false, nil, nil, nil, nil, nil, false, err
-	}
-	judgeNotes = append(judgeNotes, timestampNotes...)
-
-	finalSegments, cleanupApplied = w.applyOutputCleanup(deps, finalSegments)
-
-	if len(finalSegments) > 0 {
-		quality = agents.BuildQuality(w.Deps.Quality, finalSegments, metadata.Duration, judgeNotes)
-	} else {
-		quality = models.TranscriptQuality{
-			Issues:   []map[string]interface{}{{"type": "error", "message": "No segments transcribed"}},
-			Warnings: judgeNotes,
-		}
-	}
-	return finalSegments, quality, timestampsCorrected, chunkMetadata, candidates, selectedCandidateIDs, judgeNotes, judgeToolUsage, cleanupApplied, nil
-}
-
-func (w *Workflow) runJudgedUnits(
-	ctx context.Context,
-	deps *config.TranscriptionDeps,
-	units []audio.Chunk,
-	metadata models.AudioMetadata,
-	customPrompt string,
-	speakerNames []string,
-	progress ProgressFn,
-) ([]judgeChunkResult, error) {
-	if len(units) == 0 {
-		return nil, nil
-	}
-	if !metadata.NeedsChunking || deps.AgenticMode || deps.PreserveContext || deps.ChunkConcurrency <= 1 || len(units) == 1 {
-		results := make([]judgeChunkResult, 0, len(units))
-		previousContext := ""
-		for index, unit := range units {
-			if progress != nil {
-				base := 0.3
-				step := 0.4 / float64(max(len(units), 1))
-				progress(fmt.Sprintf("Judging transcript candidates %d/%d...", index+1, len(units)), base+step*float64(index))
-			}
-			result, err := w.runJudgedUnit(ctx, deps, unit, index, len(units), metadata, customPrompt, previousContext, speakerNames)
-			if err != nil {
-				return nil, err
-			}
-			if len(result.result.finalSegments) > 0 && deps.PreserveContext && !result.result.containsGapMarker {
-				previousContext = buildFollowupContext(result.result.finalSegments)
-			}
-			results = append(results, result)
-		}
-		return results, nil
-	}
-
-	if progress != nil {
-		progress(fmt.Sprintf("Judging transcript candidates 0/%d...", len(units)), 0.3)
-	}
-	concurrency := min(deps.ChunkConcurrency, len(units))
-	return parallelMapOrdered(ctx, units, concurrency,
-		func(ctx context.Context, index int, unit audio.Chunk) (judgeChunkResult, error) {
-			return w.runJudgedUnit(ctx, deps, unit, index, len(units), metadata, customPrompt, "", speakerNames)
-		},
-		func(completed int) {
-			if progress != nil {
-				fraction := 0.3 + 0.4*float64(completed)/float64(max(len(units), 1))
-				progress(fmt.Sprintf("Judging transcript candidates %d/%d...", completed, len(units)), fraction)
-			}
-		},
-	)
-}
-
-func buildSpanRuns(results []judgeChunkResult, units []audio.Chunk) ([]models.SpanRun, error) {
-	if len(results) != len(units) {
-		return nil, fmt.Errorf("build span runs: %d judge results for %d audio spans", len(results), len(units))
-	}
-	spans := make([]models.SpanRun, 0, len(results))
-	for index, item := range results {
-		unit := units[index]
-		spanID := fmt.Sprintf("span_%04d", index)
-		attempts := make([]models.CandidateAttempt, 0, len(item.result.candidates))
-		for _, candidate := range item.result.candidates {
-			status := "completed"
-			if len(candidate.Segments) == 0 {
-				status = "failed"
-			}
-			attempts = append(attempts, models.CandidateAttempt{
-				AttemptID:   spanID + ":" + candidate.CandidateID + ":1",
-				CandidateID: candidate.CandidateID,
-				Attempt:     1, Kind: candidate.Kind, ModelName: candidate.ModelName,
-				Status: status, Segments: append([]models.TranscriptSegment(nil), candidate.Segments...),
-				Notes: append([]string(nil), candidate.Notes...),
-			})
-		}
-		evaluation := evaluateSpanCandidates(item.result.candidates, unit)
-		finalState := "judged"
-		if item.result.containsGapMarker {
-			finalState = "degraded"
-		}
-		state := "planned"
-		transitions := make([]models.StateTransition, 0, 4)
-		appendTransition := func(to, reason string) error {
-			from := state
-			next, err := reduceSpanState(state, spanStateEvent{To: to, Reason: reason})
-			if err != nil {
-				return err
-			}
-			state = next
-			transitions = append(transitions, models.StateTransition{From: from, To: to, Reason: reason, CreatedAt: time.Now().UTC()})
-			return nil
-		}
-		if err := appendTransition("primary_complete", "primary candidate attempt finished"); err != nil {
-			return nil, fmt.Errorf("build %s: %w", spanID, err)
-		}
-		if len(attempts) > 1 {
-			if err := appendTransition("evidence_complete", strings.Join(evaluation.Reasons, " ")); err != nil {
-				return nil, fmt.Errorf("build %s: %w", spanID, err)
-			}
-		}
-		if err := appendTransition(finalState, item.result.decisionMethod); err != nil {
-			return nil, fmt.Errorf("build %s: %w", spanID, err)
-		}
-		if item.result.rejudgeCount > 0 && state == "judged" {
-			if err := appendTransition("rejudged", "global review requested one bounded rejudge"); err != nil {
-				return nil, fmt.Errorf("build %s: %w", spanID, err)
-			}
-		}
-		spans = append(spans, models.SpanRun{
-			SpanID: spanID, Index: index,
-			StartSeconds: float64(unit.StartMS) / 1000, EndSeconds: float64(unit.EndMS) / 1000,
-			State: state, Attempts: attempts, Evaluation: evaluation,
-			Judge: models.JudgeExecution{
-				Method:               item.result.decisionMethod,
-				SelectedCandidateIDs: append([]string(nil), item.result.selectedCandidateIDs...),
-				Notes:                append([]string(nil), item.result.judgeNotes...), RejudgeCount: item.result.rejudgeCount,
-			},
-			Segments:    append([]models.TranscriptSegment(nil), item.result.finalSegments...),
-			Transitions: transitions,
-		})
-	}
-	return spans, nil
-}
-
-func evaluateSpanCandidates(candidates []models.TranscriptCandidate, unit audio.Chunk) models.SpanEvaluation {
-	evaluation := models.SpanEvaluation{TimestampScore: 100}
-	valid := validCandidatesForSpan(candidates, unit)
-	if len(valid) == 0 {
-		evaluation.Severity = 1
-		evaluation.NeedsEvidence = true
-		evaluation.Reasons = []string{"No valid candidate completed for this span."}
-		return evaluation
-	}
-	if valid[0].QualityScore != nil {
-		evaluation.QualityScore = *valid[0].QualityScore
-	}
-	relative := relativeSegments(valid[0].Segments, float64(unit.StartMS)/1000)
-	timestamps := agents.AnalyzeTimestampQuality(relative, float64(unit.DurationMS)/1000)
-	evaluation.TimestampScore = timestamps.AlignmentScore
-	if evaluation.QualityScore < 78 {
-		evaluation.Reasons = append(evaluation.Reasons, "Primary quality score is below the evidence threshold.")
-	}
-	if timestamps.Recommendation != "skip" {
-		evaluation.Reasons = append(evaluation.Reasons, timestamps.Reason)
-	}
-	if len(valid) > 1 {
-		evaluation.Disagreement = 1 - wordSimilarity(candidateFullText(valid[0]), candidateFullText(valid[1]))
-		if evaluation.Disagreement > 0.18 {
-			evaluation.Reasons = append(evaluation.Reasons, "Independent candidates materially disagree.")
-		}
-	}
-	qualitySeverity := max(0.0, (78-evaluation.QualityScore)/78)
-	timestampSeverity := max(0.0, float64(85-evaluation.TimestampScore)/85)
-	evaluation.Severity = max(qualitySeverity, timestampSeverity, evaluation.Disagreement)
-	evaluation.NeedsEvidence = evaluation.Severity > 0
-	evaluation.Reasons = dedupePreservingOrder(evaluation.Reasons)
-	return evaluation
-}
-
-func spanIndex(spanID string, count int) int {
-	for index := 0; index < count; index++ {
-		if spanID == fmt.Sprintf("span_%04d", index) {
-			return index
-		}
-	}
-	return -1
-}
-
-func validCandidatesForSpan(candidates []models.TranscriptCandidate, unit audio.Chunk) []models.TranscriptCandidate {
-	valid := make([]models.TranscriptCandidate, 0, len(candidates))
-	for _, candidate := range candidates {
-		if len(candidate.Segments) == 0 {
-			continue
-		}
-		if err := validateSegmentsForChunk(candidate.Segments, unit); err == nil {
-			valid = append(valid, candidate)
-		}
-	}
-	return valid
-}
-
-func bestValidCandidate(candidates []models.TranscriptCandidate) models.TranscriptCandidate {
-	best := candidates[0]
-	for _, candidate := range candidates[1:] {
-		if candidate.QualityScore == nil {
-			continue
-		}
-		if best.QualityScore == nil || *candidate.QualityScore > *best.QualityScore {
-			best = candidate
-		}
-	}
-	return best
-}
-
 func validateSegmentsForChunk(segments []models.TranscriptSegment, unit audio.Chunk) error {
 	// Segment timestamps are truncated to whole seconds, while adaptive
 	// boundaries sit at silence midpoints with fractional starts.
@@ -1004,180 +576,6 @@ func validateSegmentsForChunk(segments []models.TranscriptSegment, unit audio.Ch
 		previous = seconds
 	}
 	return nil
-}
-
-func (w *Workflow) runJudgedUnit(
-	ctx context.Context,
-	deps *config.TranscriptionDeps,
-	unit audio.Chunk,
-	index int,
-	total int,
-	metadata models.AudioMetadata,
-	customPrompt string,
-	previousContext string,
-	speakerNames []string,
-) (judgeChunkResult, error) {
-	chunkLabel := "the full audio file"
-	var unitChunkInfo *agents.ChunkInfo
-	audioDuration := metadata.Duration
-	if metadata.NeedsChunking {
-		chunkLabel = fmt.Sprintf("chunk %d of %d", index+1, total)
-		unitChunkInfo = &agents.ChunkInfo{
-			Index:      unit.Index,
-			StartMS:    unit.StartMS,
-			EndMS:      unit.EndMS,
-			DurationMS: unit.DurationMS,
-		}
-		audioDuration = float64(unit.DurationMS) / 1000.0
-	}
-	result, err := w.runUnitWithJudge(
-		ctx, deps, unit.Path, unitChunkInfo, customPrompt, previousContext, speakerNames, chunkLabel, audioDuration,
-	)
-	if err != nil {
-		return judgeChunkResult{}, err
-	}
-	return judgeChunkResult{chunkLabel: chunkLabel, chunkInfo: unitChunkInfo, result: result}, nil
-}
-
-func (w *Workflow) runUnitWithJudge(
-	ctx context.Context,
-	deps *config.TranscriptionDeps,
-	audioPath string,
-	chunkInfo *agents.ChunkInfo,
-	customPrompt, previousContext string,
-	speakerNames []string,
-	chunkLabel string,
-	audioDuration float64,
-) (judgedUnit, error) {
-	candidates, err := w.generateCandidates(ctx, deps, audioPath, chunkInfo, customPrompt, previousContext, speakerNames, audioDuration)
-	if err != nil {
-		return judgedUnit{}, err
-	}
-	unit := audio.Chunk{StartMS: 0, EndMS: int(audioDuration * 1000), DurationMS: int(audioDuration * 1000)}
-	if chunkInfo != nil {
-		unit.StartMS = chunkInfo.StartMS
-		unit.EndMS = chunkInfo.EndMS
-		unit.DurationMS = chunkInfo.DurationMS
-	}
-	valid := validCandidatesForSpan(candidates, unit)
-	if len(valid) == 0 {
-		notes := []string{}
-		for _, c := range candidates {
-			notes = append(notes, c.Notes...)
-		}
-		if len(notes) == 0 {
-			notes = []string{"No candidate transcription produced segments."}
-		}
-		return judgedUnit{
-			candidates:        candidates,
-			judgeNotes:        notes,
-			containsGapMarker: true,
-			decisionMethod:    "degraded_no_valid_candidate",
-		}, nil
-	}
-
-	recorder := recorderFromContext(ctx)
-	if recorder != nil && !recorder.consumeJudge() {
-		fallback := bestValidCandidate(valid)
-		recorder.recordStep("judge", models.AgentStepSkipped, "use_primary", "judge-call budget exhausted", []string{fallback.CandidateID}, nil)
-		return judgedUnit{
-			finalSegments:        fallback.Segments,
-			candidates:           candidates,
-			selectedCandidateIDs: []string{fallback.CandidateID},
-			judgeNotes:           []string{"Judge skipped because the agent judge-call budget was exhausted."},
-			decisionMethod:       "fallback_budget_exhausted",
-		}, nil
-	}
-	judgeAgent := agents.NewJudgeAgent(w.Deps, w.Client).WithSkills(w.activeSkills(deps))
-	decision, err := judgeAgent.Run(ctx, agents.JudgeInput{
-		Candidates:    valid,
-		ContextPrompt: customPrompt,
-		SpeakerNames:  speakerNames,
-		ChunkLabel:    chunkLabel,
-	})
-	if err != nil {
-		return judgedUnit{}, err
-	}
-	final := decision.Segments
-	selectedCandidateIDs := append([]string(nil), decision.SelectedCandidateIDs...)
-	processingNotes := append([]string(nil), decision.ProcessingNotes...)
-	decisionMethod := decision.DecisionMethod
-	if len(final) == 0 {
-		fallback := bestValidCandidate(valid)
-		final = fallback.Segments
-		selectedCandidateIDs = []string{fallback.CandidateID}
-		processingNotes = append(processingNotes, "Judge returned no segments; used the best valid candidate.")
-		decisionMethod = "fallback_empty_judge_output"
-	} else if err := validateSegmentsForChunk(final, unit); err != nil {
-		fallback := bestValidCandidate(valid)
-		final = fallback.Segments
-		selectedCandidateIDs = []string{fallback.CandidateID}
-		processingNotes = append(processingNotes, "Judge output rejected by span validation: "+err.Error()+"; used "+fallback.CandidateID+".")
-		decisionMethod = "fallback_out_of_span_judge_output"
-	}
-	if recorder != nil {
-		recorder.recordStep("judge", models.AgentStepCompleted, "adjudicate_candidates", strings.Join(processingNotes, " "), selectedCandidateIDs, nil)
-	}
-	judgeNotes := append([]string{}, processingNotes...)
-	if len(selectedCandidateIDs) > 0 {
-		judgeNotes = append(judgeNotes, "Judge selected: "+strings.Join(selectedCandidateIDs, ", "))
-	}
-	return judgedUnit{
-		finalSegments:        final,
-		candidates:           candidates,
-		selectedCandidateIDs: selectedCandidateIDs,
-		judgeNotes:           judgeNotes,
-		judgeToolUsage:       append([]models.JudgeToolUsage(nil), decision.ToolUsage...),
-		decisionMethod:       decisionMethod,
-	}, nil
-}
-
-func (w *Workflow) generateCandidates(
-	ctx context.Context,
-	deps *config.TranscriptionDeps,
-	audioPath string,
-	chunkInfo *agents.ChunkInfo,
-	customPrompt, previousContext string,
-	speakerNames []string,
-	audioDuration float64,
-) ([]models.TranscriptCandidate, error) {
-	specs := resolveCandidateSpecs(deps, w.activeSkills(deps))
-	if len(specs) == 0 {
-		return nil, nil
-	}
-	if err := validateCandidateSpecs(specs); err != nil {
-		return nil, err
-	}
-	sharedFile, err := w.uploadSharedCandidateAudio(ctx, specs, audioPath)
-	if err != nil {
-		return nil, err
-	}
-	if sharedFile != nil {
-		defer func() {
-			cleanupCtx, cancel := obs.DetachWithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			if err := w.Client.DeleteFile(cleanupCtx, sharedFile.Name); err != nil {
-				obs.LoggerFrom(ctx).Warn("failed to delete shared candidate upload", "file", sharedFile.Name, "error", err)
-			}
-		}()
-	}
-	if deps.AgenticMode {
-		return w.generateAdaptiveCandidates(ctx, deps, specs, audioPath, sharedFile, chunkInfo, customPrompt, previousContext, speakerNames, audioDuration)
-	}
-	candidates := make([]models.TranscriptCandidate, len(specs))
-	var wg sync.WaitGroup
-	for i, spec := range specs {
-		wg.Add(1)
-		go func(i int, spec config.CandidateSpec) {
-			defer wg.Done()
-			candidates[i] = w.runCandidateSpec(ctx, deps, spec, audioPath, sharedFile, chunkInfo, customPrompt, previousContext, speakerNames, audioDuration)
-		}(i, spec)
-	}
-	wg.Wait()
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	return candidates, nil
 }
 
 func validateCandidateSpecs(specs []config.CandidateSpec) error {
@@ -1210,19 +608,6 @@ func validateCandidateSpecs(specs []config.CandidateSpec) error {
 	return nil
 }
 
-func (w *Workflow) uploadSharedCandidateAudio(ctx context.Context, specs []config.CandidateSpec, audioPath string) (*gemini.FileInfo, error) {
-	for _, spec := range specs {
-		if spec.Kind == "gemini" {
-			file, err := w.Client.UploadFile(ctx, audioPath)
-			if err != nil {
-				return nil, fmt.Errorf("upload shared candidate audio: %w", err)
-			}
-			return file, nil
-		}
-	}
-	return nil, nil
-}
-
 func resolveCandidateSpecs(deps *config.TranscriptionDeps, reg *skills.Registry) []config.CandidateSpec {
 	specs := deps.ResolveCandidateSpecs()
 	if reg != nil {
@@ -1231,128 +616,6 @@ func resolveCandidateSpecs(deps *config.TranscriptionDeps, reg *skills.Registry)
 		}
 	}
 	return specs
-}
-
-func (w *Workflow) generateAdaptiveCandidates(
-	ctx context.Context,
-	deps *config.TranscriptionDeps,
-	specs []config.CandidateSpec,
-	audioPath string,
-	sharedFile *gemini.FileInfo,
-	chunkInfo *agents.ChunkInfo,
-	customPrompt, previousContext string,
-	speakerNames []string,
-	audioDuration float64,
-) ([]models.TranscriptCandidate, error) {
-	recorder := recorderFromContext(ctx)
-	run := func(spec config.CandidateSpec, kind string) (models.TranscriptCandidate, bool) {
-		if recorder != nil && !recorder.consumeCandidate() {
-			recorder.recordStep(kind, models.AgentStepSkipped, "budget_exhausted", "candidate-run budget exhausted", []string{spec.CandidateID}, nil)
-			return models.TranscriptCandidate{}, false
-		}
-		candidate := w.runCandidateSpec(ctx, deps, spec, audioPath, sharedFile, chunkInfo, customPrompt, previousContext, speakerNames, audioDuration)
-		status := models.AgentStepCompleted
-		if len(candidate.Segments) == 0 {
-			status = models.AgentStepFailed
-		}
-		if recorder != nil {
-			metadata := map[string]any{"model": spec.ModelName, "segment_count": len(candidate.Segments)}
-			if candidate.QualityScore != nil {
-				metadata["quality_score"] = *candidate.QualityScore
-			}
-			recorder.recordStep(kind, status, "generate_candidate", strings.Join(candidate.Notes, " "), []string{spec.CandidateID}, metadata)
-		}
-		return candidate, true
-	}
-
-	primary, ok := run(specs[0], "candidate")
-	if !ok {
-		return nil, errors.New("agent candidate-run budget exhausted before primary transcription")
-	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	candidates := []models.TranscriptCandidate{primary}
-	spanStart := 0.0
-	if chunkInfo != nil {
-		spanStart = float64(chunkInfo.StartMS) / 1000
-	}
-	reason := candidateEscalationReason(primary, deps.AgentEscalationScore, audioDuration, spanStart)
-	if len(specs) == 1 || reason == "" {
-		decision := "accept_primary"
-		if len(specs) > 1 && reason == "" {
-			decision = "accept_single_source"
-		}
-		if recorder != nil {
-			recorder.plannerStep(decision, "primary evidence passed deterministic acceptance gates", []string{primary.CandidateID}, nil)
-		}
-		return candidates, nil
-	}
-	if recorder != nil {
-		if !recorder.plannerStep("gather_independent_candidate", reason, []string{primary.CandidateID, specs[1].CandidateID}, nil) {
-			recorder.recordStep("candidate_escalation", models.AgentStepSkipped, "budget_exhausted", "planner-turn budget exhausted", []string{specs[1].CandidateID}, nil)
-			return candidates, nil
-		}
-	}
-	for _, spec := range specs[1:] {
-		if recorder != nil && !recorder.consumeSpanEscalation() {
-			recorder.recordStep("candidate_escalation", models.AgentStepSkipped, "budget_exhausted", "span-escalation budget exhausted", []string{spec.CandidateID}, nil)
-			break
-		}
-		candidate, ran := run(spec, "candidate_escalation")
-		if !ran {
-			break
-		}
-		candidates = append(candidates, candidate)
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		if len(candidates) >= 2 && !candidatesDisagree(candidates) {
-			break
-		}
-	}
-
-	if candidatesDisagree(candidates) && deps.AgentMaxCandidateRuns > len(specs) {
-		escalation := config.CandidateSpec{
-			CandidateID: strings.ReplaceAll(deps.JudgeModelName, "-", "_") + "_evidence",
-			Label:       config.FormatGeminiModelLabel(deps.JudgeModelName) + " Evidence",
-			Kind:        "gemini",
-			ModelName:   deps.JudgeModelName,
-		}
-		if !candidateIDExists(candidates, escalation.CandidateID) {
-			if recorder != nil {
-				if !recorder.plannerStep("escalate_disagreement", "independent candidates materially disagree", candidateIDs(candidates), nil) {
-					recorder.recordStep("evidence_escalation", models.AgentStepSkipped, "budget_exhausted", "planner-turn budget exhausted", []string{escalation.CandidateID}, nil)
-					return candidates, nil
-				}
-			}
-			if recorder != nil && !recorder.consumeSpanEscalation() {
-				recorder.recordStep("evidence_escalation", models.AgentStepSkipped, "budget_exhausted", "span-escalation budget exhausted", []string{escalation.CandidateID}, nil)
-				return candidates, ctx.Err()
-			}
-			if candidate, ran := run(escalation, "evidence_escalation"); ran {
-				candidates = append(candidates, candidate)
-			}
-		}
-	}
-	return candidates, ctx.Err()
-}
-
-func candidateIDExists(candidates []models.TranscriptCandidate, id string) bool {
-	for _, candidate := range candidates {
-		if candidate.CandidateID == id {
-			return true
-		}
-	}
-	return false
-}
-
-func candidateIDs(candidates []models.TranscriptCandidate) []string {
-	ids := make([]string, 0, len(candidates))
-	for _, candidate := range candidates {
-		ids = append(ids, candidate.CandidateID)
-	}
-	return ids
 }
 
 func (w *Workflow) runCandidateSpec(
@@ -1619,35 +882,9 @@ func (w *Workflow) runDirectPipeline(
 			recorder.run.Budget.MaxInteractionRequests = len(chunks)
 			recorder.mu.Unlock()
 		}
-		all, err := parallelMapOrdered(ctx, chunks, deps.ChunkConcurrency,
-			func(ctx context.Context, _ int, chunk audio.Chunk) ([]agents.TimedUnit, error) {
-				units, err := agents.NewTranscriptionAgent(deps, w.Client).RunTimed(ctx, agents.TranscribeInput{
-					AudioPath:            chunk.Path,
-					ChunkInfo:            &agents.ChunkInfo{Index: chunk.Index, StartMS: chunk.StartMS, EndMS: chunk.EndMS, DurationMS: chunk.DurationMS},
-					AudioDurationSeconds: float64(chunk.DurationMS) / 1000,
-				})
-				if errors.Is(err, agents.ErrNoWordAnnotations) || errors.Is(err, agents.ErrNoTranscriptText) {
-					// A chunk of silence legitimately has no speech; only flag
-					// chunks with audible content that produced no transcript.
-					if silent, serr := audio.IsSilent(ctx, chunk.Path); serr == nil && silent {
-						return nil, nil
-					}
-					return []agents.TimedUnit{agents.GapMarker(
-						int64(chunk.StartMS), fmt.Sprintf("chunk %d of %d", chunk.Index+1, len(chunks)),
-					)}, nil
-				}
-				return units, err
-			}, func(completed int) {
-				if progress != nil {
-					progress(fmt.Sprintf("Transcribed %d/%d chunks...", completed, len(chunks)), 0.3+0.4*float64(completed)/float64(len(chunks)))
-				}
-			})
+		segs, err := w.transcribeSpeechChunks(ctx, deps, chunks, progress)
 		if err != nil {
 			return nil, nil, err
-		}
-		segs, err := agents.StitchChunkSegments(all, directChunkSpans(chunks))
-		if err != nil {
-			return nil, nil, fmt.Errorf("stitch chunk transcripts: %w", err)
 		}
 		if len(speakerNames) > 0 {
 			segs = agents.MapSpeakersToContext(segs, speakerNames)
@@ -1686,6 +923,43 @@ func (w *Workflow) runDirectPipeline(
 		merged = agents.MapSpeakersToContext(merged, speakerNames)
 	}
 	return merged, chunkMetadata, nil
+}
+
+// transcribeSpeechChunks transcribes chunks with a direct speech model in
+// parallel and stitches them by word timing, which also matches speakers
+// across chunks.
+func (w *Workflow) transcribeSpeechChunks(ctx context.Context, deps *config.TranscriptionDeps, chunks []audio.Chunk, progress ProgressFn) ([]models.TranscriptSegment, error) {
+	all, err := parallelMapOrdered(ctx, chunks, deps.ChunkConcurrency,
+		func(ctx context.Context, _ int, chunk audio.Chunk) ([]agents.TimedUnit, error) {
+			units, err := agents.NewTranscriptionAgent(deps, w.Client).RunTimed(ctx, agents.TranscribeInput{
+				AudioPath:            chunk.Path,
+				ChunkInfo:            &agents.ChunkInfo{Index: chunk.Index, StartMS: chunk.StartMS, EndMS: chunk.EndMS, DurationMS: chunk.DurationMS},
+				AudioDurationSeconds: float64(chunk.DurationMS) / 1000,
+			})
+			if errors.Is(err, agents.ErrNoWordAnnotations) || errors.Is(err, agents.ErrNoTranscriptText) {
+				// A chunk of silence legitimately has no speech; only flag
+				// chunks with audible content that produced no transcript.
+				if silent, serr := audio.IsSilent(ctx, chunk.Path); serr == nil && silent {
+					return nil, nil
+				}
+				return []agents.TimedUnit{agents.GapMarker(
+					int64(chunk.StartMS), fmt.Sprintf("chunk %d of %d", chunk.Index+1, len(chunks)),
+				)}, nil
+			}
+			return units, err
+		}, func(completed int) {
+			if progress != nil {
+				progress(fmt.Sprintf("Transcribed %d/%d chunks...", completed, len(chunks)), 0.3+0.4*float64(completed)/float64(len(chunks)))
+			}
+		})
+	if err != nil {
+		return nil, err
+	}
+	segs, err := agents.StitchChunkSegments(all, directChunkSpans(chunks))
+	if err != nil {
+		return nil, fmt.Errorf("stitch chunk transcripts: %w", err)
+	}
+	return segs, nil
 }
 
 // directChunkSpans assigns each chunk the part of the timeline it is
@@ -1732,34 +1006,6 @@ func chunkMetadataFromChunks(chunks []audio.Chunk) []models.AudioChunkMetadata {
 			BoundaryType:       chunk.BoundaryType,
 			BoundaryConfidence: chunk.BoundaryConfidence,
 		})
-	}
-	return out
-}
-
-func mergeJudgeToolUsage(existing []models.JudgeToolUsage, next []models.JudgeToolUsage) []models.JudgeToolUsage {
-	if len(next) == 0 {
-		return existing
-	}
-	counts := make(map[string]int, len(existing)+len(next))
-	order := make([]string, 0, len(existing)+len(next))
-	add := func(usage models.JudgeToolUsage) {
-		if usage.Name == "" || usage.Count == 0 {
-			return
-		}
-		if _, ok := counts[usage.Name]; !ok {
-			order = append(order, usage.Name)
-		}
-		counts[usage.Name] += usage.Count
-	}
-	for _, usage := range existing {
-		add(usage)
-	}
-	for _, usage := range next {
-		add(usage)
-	}
-	out := make([]models.JudgeToolUsage, 0, len(order))
-	for _, name := range order {
-		out = append(out, models.JudgeToolUsage{Name: name, Count: counts[name]})
 	}
 	return out
 }

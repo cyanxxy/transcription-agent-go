@@ -2,7 +2,6 @@ package agents
 
 import (
 	"errors"
-	"fmt"
 	"sort"
 	"strings"
 	"time"
@@ -85,11 +84,11 @@ func transcribeWordUnits(resp *gemini.Interaction, offsetMS int64) ([]TimedUnit,
 				text := strings.TrimSpace(word.Text)
 				if text == "" && (word.StartIndex != nil || word.EndIndex != nil) {
 					if word.StartIndex == nil || word.EndIndex == nil || *word.StartIndex < 0 || *word.EndIndex < *word.StartIndex || *word.EndIndex > len(content.Text) {
-						return nil, 0, fmt.Errorf("invalid word byte range")
+						return nil, 0, errors.New("invalid word byte range")
 					}
 					raw := content.Text[*word.StartIndex:*word.EndIndex]
 					if !utf8.ValidString(raw) {
-						return nil, 0, fmt.Errorf("word byte range splits UTF-8 text")
+						return nil, 0, errors.New("word byte range splits UTF-8 text")
 					}
 					text = strings.TrimSpace(raw)
 				}

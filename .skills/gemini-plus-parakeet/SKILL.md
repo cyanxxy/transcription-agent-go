@@ -1,7 +1,7 @@
 ---
 name: gemini-plus-parakeet
-description: Runs a primary Gemini candidate alongside a Parakeet ASR candidate so the judge can cross-check timing-sensitive transcripts. Use when word-level timestamp precision matters or Gemini timestamps alone are unreliable.
-compatibility: Requires an external Parakeet sidecar (TRANSCRIBER_PARAKEET_CMD); falls back to the Gemini candidate if unavailable.
+description: Makes a Parakeet ASR transcript available to the review agent as a second opinion beside the primary Gemini model. Use when word-level timestamp precision matters or Gemini timestamps alone are unreliable.
+compatibility: Requires an external Parakeet sidecar (TRANSCRIBER_PARAKEET_CMD); without one, Parakeet second opinions report that they are unavailable.
 metadata:
   kind: strategy
   strategies: gemini_plus_parakeet
@@ -10,7 +10,8 @@ metadata:
 ---
 # Gemini + Parakeet Strategy
 
-Emit one Gemini candidate at the configured primary model and one Parakeet ASR
-candidate. The judge compares them; Parakeet contributes word-level timing where
-Gemini drifts. If no Parakeet sidecar is configured, the Parakeet candidate is
-annotated unavailable and the judge falls back to the Gemini candidate.
+The primary Gemini model writes the first transcript. The review agent can ask
+Parakeet to transcribe a section again as an independent second opinion, and
+Parakeet aligns timestamps after the review where Gemini's drift. If no
+Parakeet sidecar is configured, a Parakeet second opinion reports that it is
+unavailable and the review continues without it.

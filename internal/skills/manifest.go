@@ -1,9 +1,11 @@
 // Package skills implements an Agent-Skills-style capability system for the
 // transcription pipeline. A skill is a directory containing a SKILL.md file
 // (YAML frontmatter + Markdown body) and optional bundled resources. Skills are
-// loaded at startup and selected per run either deterministically (from the
-// user's expected-format / candidate-strategy) or by the model via the
-// activate_skill function tool.
+// loaded at startup. Format and strategy skills are selected per run from the
+// user's expected-format and candidate-strategy (or by the model through the
+// activate_skill function tool). Every other skill is offered to the review
+// agent as a catalog of names and descriptions; it loads a skill's body, and
+// then any reference file the skill lists, only when it decides it needs them.
 //
 // The format mirrors Anthropic's open Agent Skills spec (agentskills.io):
 // frontmatter carries name/description/license/compatibility plus a free-form
@@ -13,6 +15,7 @@ package skills
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -32,7 +35,7 @@ type Manifest struct {
 const (
 	KindFormat   = "format"
 	KindStrategy = "strategy"
-	KindJudge    = "judge"
+	KindReview   = "review"
 	KindGeneric  = "generic"
 )
 
@@ -60,10 +63,8 @@ func (m Manifest) Formats() []string { return splitList(m.meta("formats")) }
 // Strategies lists the candidate_strategy keys this skill applies to (kind=strategy).
 func (m Manifest) Strategies() []string { return splitList(m.meta("strategies")) }
 
-// JudgeTools lists the judge analyzers this skill allows (kind=judge).
-func (m Manifest) JudgeTools() []string { return splitList(m.meta("judge_tools")) }
-
-// References lists bundled reference files (relative paths) for level-3 reads.
+// References lists bundled reference files (relative paths). The review
+// agent may read exactly these files once it has loaded the skill.
 func (m Manifest) References() []string { return splitList(m.meta("references")) }
 
 // CandidatePlanRaw returns the unparsed metadata.candidate_plan tuple string.
@@ -95,13 +96,13 @@ const byteOrderMark = "\uFEFF"
 func parseSkillMD(content []byte) (Manifest, string, error) {
 	trimmed := bytes.TrimLeft(content, byteOrderMark+" \t\r\n")
 	if !bytes.HasPrefix(trimmed, frontmatterDelim) {
-		return Manifest{}, "", fmt.Errorf("missing leading '---' frontmatter fence")
+		return Manifest{}, "", errors.New("missing leading '---' frontmatter fence")
 	}
 	rest := trimmed[len(frontmatterDelim):]
 	// Find the closing fence at the start of a line.
 	idx := indexClosingFence(rest)
 	if idx < 0 {
-		return Manifest{}, "", fmt.Errorf("missing closing '---' frontmatter fence")
+		return Manifest{}, "", errors.New("missing closing '---' frontmatter fence")
 	}
 	front := rest[:idx]
 	body := rest[idx:]

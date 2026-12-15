@@ -1,5 +1,6 @@
 // Package agents holds the individual agents that make up the pipeline:
-// transcription, judge, editing, quality, context, and timestamp alignment.
+// transcription, listening to clips for the review agent, editing, quality,
+// context, and timestamp alignment.
 package agents
 
 import (
@@ -197,7 +198,7 @@ func (a *TranscriptionAgent) RunTimed(ctx context.Context, in TranscribeInput) (
 // transcription interaction.
 func (a *TranscriptionAgent) createTranscription(ctx context.Context, in TranscribeInput) (*gemini.Interaction, *slog.Logger, error) {
 	if in.AudioPath == "" {
-		return nil, nil, fmt.Errorf("audio path is required")
+		return nil, nil, errors.New("audio path is required")
 	}
 	smart := a.Deps.TranscriptionMode == config.TranscriptionModeSmart
 	if a.Deps.ModelName == config.DefaultTranscriptionModel && !smart {
@@ -306,11 +307,11 @@ For each segment include:
 Focus on accuracy, preserve technical terms, and avoid speculative guesses (use [inaudible] when unsure).`,
 	}
 	if len(speakers) > 0 {
-		parts = append(parts, fmt.Sprintf("\nKNOWN SPEAKERS: %s", strings.Join(speakers, ", ")))
+		parts = append(parts, "\nKNOWN SPEAKERS: "+strings.Join(speakers, ", "))
 		parts = append(parts, "Use these exact speaker names in your transcription.")
 	}
 	if strings.TrimSpace(previousContext) != "" {
-		parts = append(parts, fmt.Sprintf("\nPREVIOUS CONTEXT:\n%s", previousContext))
+		parts = append(parts, "\nPREVIOUS CONTEXT:\n"+previousContext)
 	}
 	if chunk != nil {
 		offset := float64(chunk.StartMS) / 1000.0
@@ -328,7 +329,7 @@ Focus on accuracy, preserve technical terms, and avoid speculative guesses (use 
 func parseSegments(raw string) ([]models.TranscriptSegment, error) {
 	raw = strings.TrimSpace(stripCodeFences(raw))
 	if raw == "" {
-		return nil, fmt.Errorf("empty model output")
+		return nil, errors.New("empty model output")
 	}
 	var payload transcriptionPayload
 	if err := json.Unmarshal([]byte(raw), &payload); err == nil && len(payload.Segments) > 0 {

@@ -3,12 +3,14 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"sort"
 	"strings"
 )
 
+// DefaultTranscriptionModel is the model a run uses when none is named.
 const DefaultTranscriptionModel = "gemini-transcribe-1"
 
 // Gemini Transcribe modes. Verbatim returns the literal words with word
@@ -20,16 +22,26 @@ const (
 
 // MaxCustomVocabularyTerms is Gemini Transcribe's custom_vocabulary limit.
 const MaxCustomVocabularyTerms = 1000
-const MetaTranscriptionModel = "muse-voice-transcribe-1.0"
-const MicrosoftTranscriptionModel = "MAI-Transcribe-2.5"
 
+// Speech models served by providers other than Gemini.
+const (
+	MetaTranscriptionModel      = "muse-voice-transcribe-1.0"
+	MicrosoftTranscriptionModel = "MAI-Transcribe-2.5"
+)
+
+// IsExternalSpeechModel reports whether model is served by Meta or Microsoft
+// and so needs that provider's key instead of a Gemini key.
 func IsExternalSpeechModel(model string) bool {
 	return model == MetaTranscriptionModel || model == MicrosoftTranscriptionModel
 }
+
+// IsDirectSpeechModel reports whether model is a dedicated speech model,
+// which takes the direct path unless speech review is on.
 func IsDirectSpeechModel(model string) bool {
 	return model == DefaultTranscriptionModel || IsExternalSpeechModel(model)
 }
 
+// DefaultJudgeModel is the review agent's model when none is named.
 const DefaultJudgeModel = "gemini-4-hydrogen"
 
 // Chunk durations used when a run does not set one. Gemini Transcribe 1
@@ -52,12 +64,12 @@ var SupportedGeminiModels = map[string]struct{}{
 	"gemini-3.5-flash-lite":   {},
 	"gemini-4-hydrogen":       {},
 	"gemini-4-neon":           {},
+	"gemini-4-carbon":         {},
 }
 
 // GeminiModelAliases redirects retired model names to their replacements, so
 // saved settings and scripts keep working.
 var GeminiModelAliases = map[string]string{
-	"gemini-4-argon":                "gemini-4-neon",
 	"MAI-Transcribe-2":              MicrosoftTranscriptionModel,
 	"gemini-3.5-transcribe":         DefaultTranscriptionModel,
 	"gemini-3.8-flash":              "gemini-4-hydrogen",
@@ -72,6 +84,7 @@ var GeminiModelLabels = map[string]string{
 	"gemini-3.5-flash-lite":   "Gemini 3.5 Flash-Lite",
 	"gemini-4-hydrogen":       "Gemini 4 Hydrogen",
 	"gemini-4-neon":           "Gemini 4 Neon",
+	"gemini-4-carbon":         "Gemini 4 Carbon",
 }
 
 // GeminiModelThinkingLevels lists the legal thinking levels per model.
@@ -79,6 +92,7 @@ var GeminiModelThinkingLevels = map[string]map[string]struct{}{
 	"gemini-3.5-flash-lite": {"minimal": {}, "low": {}, "medium": {}, "high": {}},
 	"gemini-4-hydrogen":     {"low": {}, "medium": {}, "high": {}, "xhigh": {}},
 	"gemini-4-neon":         {"low": {}, "medium": {}, "high": {}, "xhigh": {}},
+	"gemini-4-carbon":       {"low": {}, "medium": {}, "high": {}},
 }
 
 // ThinkingLevelFor returns the level to send to model. A run's level is
@@ -100,10 +114,12 @@ func ThinkingLevelFor(model, level string) string {
 // GeminiModelMinOutputTokens raises small per-request output caps for models
 // whose thinking counts against max_output_tokens and runs long, so reasoning
 // does not crowd out the answer. Google recommends raising low caps to 65,536
-// for Gemini 4 Hydrogen and Gemini 4 Neon.
+// for the Gemini 4 models. Carbon answers at most 32,768 tokens per request;
+// the client continues longer answers.
 var GeminiModelMinOutputTokens = map[string]int{
 	"gemini-4-hydrogen": 65536,
 	"gemini-4-neon":     65536,
+	"gemini-4-carbon":   65536,
 }
 
 // CappedOutputTokens applies a request-specific output cap without dropping
@@ -205,20 +221,21 @@ type TranscriptionDeps struct {
 	FixCapitalization          bool
 	ParakeetModel              string
 	UseJudgePipeline           bool
-	// SpeechReview sends a speech model's transcript through the review
-	// pipeline (extra candidates, judge, and global review) instead of the
-	// default direct path. It has no effect on general-purpose Gemini models.
-	SpeechReview            bool
-	SkillRoots              []string
-	UseSkills               bool
-	UseSkillRouter          bool
-	AgenticMode             bool
-	AgentMaxCandidateRuns   int
-	AgentMaxJudgeCalls      int
-	AgentMaxPlannerTurns    int
-	AgentMaxSpanEscalations int
-	AgentEscalationScore    float64
-	AgentGlobalReview       bool
+	// SpeechReview sends a speech model's transcript to the review agent
+	// instead of the default direct path. It has no effect on general-purpose
+	// Gemini models, which are always reviewed.
+	SpeechReview   bool
+	SkillRoots     []string
+	UseSkills      bool
+	UseSkillRouter bool
+	// AgentMaxCandidateRuns caps transcriptions of one span: the primary
+	// pass plus the second opinions the review agent may request.
+	AgentMaxCandidateRuns int
+	// AgentMaxTurns caps how many times the review agent may act before it
+	// must finish. AgentMaxListens caps how many audio clips it may re-hear
+	// in a short recording; long recordings get more.
+	AgentMaxTurns           int
+	AgentMaxListens         int
 	AgentMaxTokens          int
 	AgentMaxWallTimeSeconds int
 	tempDirOwned            bool
@@ -249,15 +266,11 @@ func NewTranscriptionDeps(apiKey string, opts ...TranscriptionOption) (*Transcri
 		UseJudgePipeline:           true,
 		UseSkills:                  true,
 		UseSkillRouter:             false,
-		AgenticMode:                true,
 		AgentMaxCandidateRuns:      3,
-		AgentMaxJudgeCalls:         4,
-		AgentMaxPlannerTurns:       3,
-		AgentMaxSpanEscalations:    4,
-		AgentEscalationScore:       78,
-		AgentGlobalReview:          true,
+		AgentMaxTurns:              24,
+		AgentMaxListens:            12,
 		AgentMaxTokens:             1000000,
-		AgentMaxWallTimeSeconds:    1800,
+		AgentMaxWallTimeSeconds:    7200,
 	}
 	for _, opt := range opts {
 		opt(d)
@@ -277,7 +290,7 @@ func NewTranscriptionDeps(apiKey string, opts ...TranscriptionOption) (*Transcri
 		return nil, fmt.Errorf("transcription_mode smart is only available with %s", DefaultTranscriptionModel)
 	}
 	if smart && d.SpeechReview {
-		return nil, fmt.Errorf("transcription_mode smart has no timestamps or speakers and cannot be combined with speech_review")
+		return nil, errors.New("transcription_mode smart has no timestamps or speakers and cannot be combined with speech_review")
 	}
 	if d.ChunkDurationMS == 0 {
 		d.ChunkDurationMS = DefaultChunkDurationMS
@@ -321,10 +334,10 @@ func NewTranscriptionDeps(apiKey string, opts ...TranscriptionOption) (*Transcri
 	}
 	d.JudgeThinkingLevel = level
 	if d.MaxFileSizeMB < 1 || d.MaxFileSizeMB > 2048 {
-		return nil, fmt.Errorf("max_file_size_mb must be between 1 and 2048")
+		return nil, errors.New("max_file_size_mb must be between 1 and 2048")
 	}
 	if d.ChunkDurationMS < 10000 || d.ChunkDurationMS > 3600000 {
-		return nil, fmt.Errorf("chunk_duration_ms must be between 10000 and 3600000")
+		return nil, errors.New("chunk_duration_ms must be between 10000 and 3600000")
 	}
 	if d.ModelName == DefaultTranscriptionModel && !smart {
 		maxChunkMS := TranscribeMaxChunkDurationMS
@@ -356,37 +369,31 @@ func NewTranscriptionDeps(apiKey string, opts ...TranscriptionOption) (*Transcri
 		}
 	}
 	if d.ChunkOverlapMS < 0 {
-		return nil, fmt.Errorf("chunk_overlap_ms must be >= 0")
+		return nil, errors.New("chunk_overlap_ms must be >= 0")
 	}
 	if d.ChunkOverlapMS >= d.ChunkDurationMS {
-		return nil, fmt.Errorf("chunk_overlap_ms must be less than chunk_duration_ms")
+		return nil, errors.New("chunk_overlap_ms must be less than chunk_duration_ms")
 	}
 	if d.ChunkConcurrency < 1 || d.ChunkConcurrency > 16 {
-		return nil, fmt.Errorf("chunk_concurrency must be between 1 and 16")
+		return nil, errors.New("chunk_concurrency must be between 1 and 16")
 	}
 	if d.MaxOutputTokens < 1024 || d.MaxOutputTokens > 65536 {
-		return nil, fmt.Errorf("max_output_tokens must be between 1024 and 65536")
+		return nil, errors.New("max_output_tokens must be between 1024 and 65536")
 	}
 	if d.AgentMaxCandidateRuns < 1 || d.AgentMaxCandidateRuns > 8 {
-		return nil, fmt.Errorf("agent_max_candidate_runs must be between 1 and 8")
+		return nil, errors.New("agent_max_candidate_runs must be between 1 and 8")
 	}
-	if d.AgentMaxJudgeCalls < 1 || d.AgentMaxJudgeCalls > 16 {
-		return nil, fmt.Errorf("agent_max_judge_calls must be between 1 and 16")
+	if d.AgentMaxTurns < 1 || d.AgentMaxTurns > 100 {
+		return nil, errors.New("agent_max_turns must be between 1 and 100")
 	}
-	if d.AgentMaxPlannerTurns < 1 || d.AgentMaxPlannerTurns > 8 {
-		return nil, fmt.Errorf("agent_max_planner_turns must be between 1 and 8")
-	}
-	if d.AgentMaxSpanEscalations < 0 || d.AgentMaxSpanEscalations > 32 {
-		return nil, fmt.Errorf("agent_max_span_escalations must be between 0 and 32")
-	}
-	if d.AgentEscalationScore < 0 || d.AgentEscalationScore > 100 {
-		return nil, fmt.Errorf("agent_escalation_score must be between 0 and 100")
+	if d.AgentMaxListens < 0 || d.AgentMaxListens > 100 {
+		return nil, errors.New("agent_max_listens must be between 0 and 100")
 	}
 	if d.AgentMaxTokens < 10000 || d.AgentMaxTokens > 10000000 {
-		return nil, fmt.Errorf("agent_max_tokens must be between 10000 and 10000000")
+		return nil, errors.New("agent_max_tokens must be between 10000 and 10000000")
 	}
 	if d.AgentMaxWallTimeSeconds < 60 || d.AgentMaxWallTimeSeconds > 86400 {
-		return nil, fmt.Errorf("agent_max_wall_time_seconds must be between 60 and 86400")
+		return nil, errors.New("agent_max_wall_time_seconds must be between 60 and 86400")
 	}
 	if d.TempDir == "" {
 		dir, err := os.MkdirTemp("", "transcriber_")
@@ -403,15 +410,15 @@ func NewTranscriptionDeps(apiKey string, opts ...TranscriptionOption) (*Transcri
 }
 
 // ApplyModelCapabilities selects the direct speech path regardless of stale UI
-// or CLI pipeline flags unless SpeechReview opts a speech model into the
-// review pipeline. General-purpose Gemini models retain their settings.
+// or CLI pipeline flags unless SpeechReview opts a speech model into review.
+// General-purpose Gemini models retain their settings.
 func (d *TranscriptionDeps) ApplyModelCapabilities() {
 	if !IsDirectSpeechModel(d.ModelName) {
 		return
 	}
 	if d.SpeechReview {
-		// The speech model is the primary candidate; the judge, optional
-		// second candidate, and global review follow the run's settings.
+		// The speech model writes the first transcript; the review agent
+		// checks it under the run's settings.
 		d.UseJudgePipeline = true
 		return
 	}
@@ -420,8 +427,6 @@ func (d *TranscriptionDeps) ApplyModelCapabilities() {
 	if IsExternalSpeechModel(d.ModelName) {
 		d.CandidateStrategy = "single_speech"
 	}
-	d.AgenticMode = false
-	d.AgentGlobalReview = false
 	d.UseSkillRouter = false
 	d.UseSkills = false
 	d.PreserveContext = false
@@ -429,7 +434,7 @@ func (d *TranscriptionDeps) ApplyModelCapabilities() {
 }
 
 // NeedsGeminiKey reports whether the run calls Gemini: every Gemini model,
-// and Meta or Microsoft when their output goes to the Gemini judge.
+// and Meta or Microsoft when the Gemini review agent checks their output.
 func (d *TranscriptionDeps) NeedsGeminiKey() bool {
 	return !IsExternalSpeechModel(d.ModelName) || d.UseJudgePipeline
 }
@@ -468,7 +473,8 @@ func validateThinkingLevel(field, model, level string) (string, error) {
 	return level, nil
 }
 
-// ResolveCandidateSpecs returns the candidate plan for the judge pipeline.
+// ResolveCandidateSpecs returns the models a reviewed run may transcribe
+// with: the primary first, then those available for second opinions.
 func (d *TranscriptionDeps) ResolveCandidateSpecs() []CandidateSpec {
 	primary := CandidateSpec{
 		CandidateID: strings.ReplaceAll(d.ModelName, "-", "_"),
@@ -541,12 +547,18 @@ func (d *TranscriptionDeps) Cleanup() error {
 // TranscriptionOption configures TranscriptionDeps at construction time.
 type TranscriptionOption func(*TranscriptionDeps)
 
+// WithModelName sets the model that transcribes the audio. Retired names are
+// replaced by their successors during validation.
 func WithModelName(name string) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.ModelName = name }
 }
+
+// WithJudgeModelName sets the review agent's model.
 func WithJudgeModelName(name string) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.JudgeModelName = name }
 }
+
+// WithCandidateStrategy selects which models may give second opinions.
 func WithCandidateStrategy(s string) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.CandidateStrategy = s }
 }
@@ -584,74 +596,104 @@ func WithSpeechReview(v bool) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.SpeechReview = v }
 }
 
+// WithUseJudgePipeline asks for a reviewed run. ApplyModelCapabilities has
+// the final say: it depends on the model and on SpeechReview.
 func WithUseJudgePipeline(v bool) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.UseJudgePipeline = v }
 }
+
+// WithAutoFormat turns transcript formatting on or off.
 func WithAutoFormat(v bool) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.AutoFormat = v }
 }
+
+// WithRemoveFillers drops filler words such as "um" from the transcript.
 func WithRemoveFillers(v bool) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.RemoveFillers = v }
 }
+
+// WithThinkingLevels sets the thinking level for transcription and for the
+// review agent.
 func WithThinkingLevels(transcription, judge string) TranscriptionOption {
 	return func(d *TranscriptionDeps) {
 		d.TranscriptionThinkingLevel = transcription
 		d.JudgeThinkingLevel = judge
 	}
 }
+
+// WithServiceTier selects the Gemini service tier, such as flex.
 func WithServiceTier(tier string) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.ServiceTier = tier }
 }
+
+// WithChunkDurationMS sets the chunk length. Zero picks the model's default.
 func WithChunkDurationMS(v int) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.ChunkDurationMS = v }
 }
+
+// WithChunkOverlapMS sets how much audio neighboring chunks share.
 func WithChunkOverlapMS(v int) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.ChunkOverlapMS = v }
 }
+
+// WithChunkStrategy selects fixed-length chunks or chunks cut at silence.
 func WithChunkStrategy(v string) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.ChunkStrategy = v }
 }
+
+// WithChunkConcurrency sets how many chunks are transcribed at once.
 func WithChunkConcurrency(v int) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.ChunkConcurrency = v }
 }
+
+// WithMaxFileSizeMB sets the largest accepted audio file.
 func WithMaxFileSizeMB(v int) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.MaxFileSizeMB = v }
 }
+
+// WithTempDir uses dir for working files. The caller owns dir: Cleanup
+// leaves it in place.
 func WithTempDir(dir string) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.TempDir = dir }
 }
+
+// WithParakeetModel names the model the Parakeet sidecar loads.
 func WithParakeetModel(name string) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.ParakeetModel = name }
 }
+
+// WithSkillRoots sets the folders that skills are loaded from.
 func WithSkillRoots(roots ...string) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.SkillRoots = roots }
 }
+
+// WithUseSkills turns skill packs on or off.
 func WithUseSkills(v bool) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.UseSkills = v }
 }
+
+// WithUseSkillRouter lets a model pick the format skill instead of the
+// run's settings.
 func WithUseSkillRouter(v bool) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.UseSkillRouter = v }
 }
-func WithAgenticMode(v bool) TranscriptionOption {
-	return func(d *TranscriptionDeps) { d.AgenticMode = v }
-}
-func WithAgentBudgets(candidateRuns, judgeCalls, plannerTurns, spanEscalations int) TranscriptionOption {
+
+// WithAgentBudgets sets the review agent's limits: transcriptions per span
+// (the primary pass plus second opinions), turns, and audio clips re-heard.
+func WithAgentBudgets(candidateRuns, turns, listens int) TranscriptionOption {
 	return func(d *TranscriptionDeps) {
 		d.AgentMaxCandidateRuns = candidateRuns
-		d.AgentMaxJudgeCalls = judgeCalls
-		d.AgentMaxPlannerTurns = plannerTurns
-		d.AgentMaxSpanEscalations = spanEscalations
+		d.AgentMaxTurns = turns
+		d.AgentMaxListens = listens
 	}
 }
-func WithAgentEscalationScore(v float64) TranscriptionOption {
-	return func(d *TranscriptionDeps) { d.AgentEscalationScore = v }
-}
-func WithAgentGlobalReview(v bool) TranscriptionOption {
-	return func(d *TranscriptionDeps) { d.AgentGlobalReview = v }
-}
+
+// WithAgentMaxTokens caps the tokens one reviewed run may spend.
 func WithAgentMaxTokens(v int) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.AgentMaxTokens = v }
 }
+
+// WithAgentMaxWallTimeSeconds caps how long one reviewed run may take.
 func WithAgentMaxWallTimeSeconds(v int) TranscriptionOption {
 	return func(d *TranscriptionDeps) { d.AgentMaxWallTimeSeconds = v }
 }

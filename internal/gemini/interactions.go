@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -21,17 +23,20 @@ import (
 // https://ai.google.dev/static/api/interactions.openapi.json
 // Store is a pointer because omitting it selects the API default (true).
 type InteractionRequest struct {
-	Model                 string                       `json:"model"`
-	Input                 any                          `json:"input"`
-	Store                 *bool                        `json:"store,omitempty"`
-	Background            bool                         `json:"background,omitempty"`
-	PreviousInteractionID string                       `json:"previous_interaction_id,omitempty"`
-	SystemInstruction     string                       `json:"system_instruction,omitempty"`
-	Tools                 []InteractionTool            `json:"tools,omitempty"`
-	GenerationConfig      *InteractionGenerationConfig `json:"generation_config,omitempty"`
-	ResponseFormat        *InteractionResponseFormat   `json:"response_format,omitempty"`
-	ServiceTier           string                       `json:"service_tier,omitempty"`
-	Labels                map[string]string            `json:"labels,omitempty"`
+	Model                 string `json:"model"`
+	Input                 any    `json:"input"`
+	Store                 *bool  `json:"store,omitempty"`
+	Background            bool   `json:"background,omitempty"`
+	PreviousInteractionID string `json:"previous_interaction_id,omitempty"`
+	// ContinuationToken resumes an answer that outgrew one request. The
+	// client sets it; callers leave it empty.
+	ContinuationToken string                       `json:"continuation_token,omitempty"`
+	SystemInstruction string                       `json:"system_instruction,omitempty"`
+	Tools             []InteractionTool            `json:"tools,omitempty"`
+	GenerationConfig  *InteractionGenerationConfig `json:"generation_config,omitempty"`
+	ResponseFormat    *InteractionResponseFormat   `json:"response_format,omitempty"`
+	ServiceTier       string                       `json:"service_tier,omitempty"`
+	Labels            map[string]string            `json:"labels,omitempty"`
 	// EstimatedInputTokens covers non-JSON inputs such as a Files API audio
 	// object. The client also conservatively reserves one token per serialized
 	// request byte so interaction-scoped instructions, tools, and schemas count.
@@ -100,6 +105,31 @@ type InteractionContent struct {
 	URI         string     `json:"uri,omitempty"`
 	MIMEType    string     `json:"mime_type,omitempty"`
 	Data        string     `json:"data,omitempty"`
+	// Processing limits an audio block to part of the file.
+	Processing *AudioProcessing `json:"processing,omitempty"`
+}
+
+// AudioProcessing selects a time range of an audio file, so a request can use
+// part of an uploaded recording; only that range is billed. Offsets are
+// seconds with an "s" suffix, such as "12.5s". Schema checked 2026-12-15.
+type AudioProcessing struct {
+	Type        string `json:"type"`
+	StartOffset string `json:"start_offset,omitempty"`
+	EndOffset   string `json:"end_offset,omitempty"`
+}
+
+// AudioRange builds the processing block for the seconds from start to end.
+func AudioRange(start, end float64) *AudioProcessing {
+	offset := func(seconds float64) string {
+		return strconv.FormatFloat(math.Round(max(0, seconds)*1000)/1000, 'f', -1, 64) + "s"
+	}
+	return &AudioProcessing{Type: "static", StartOffset: offset(start), EndOffset: offset(end)}
+}
+
+// ToolChoiceOnly builds a tool_choice that makes the model call one of the
+// named functions on this turn.
+func ToolChoiceOnly(names ...string) map[string]any {
+	return map[string]any{"allowed_tools": map[string]any{"mode": "any", "tools": names}}
 }
 
 // InteractionStep is one typed entry in an interaction timeline. Model steps
@@ -133,6 +163,8 @@ type interactionStepWire struct {
 	Signature string               `json:"signature,omitempty"`
 }
 
+// UnmarshalJSON keeps the step's original bytes so that MarshalJSON can send
+// the step back unchanged, including fields this client does not model.
 func (s *InteractionStep) UnmarshalJSON(data []byte) error {
 	var wire interactionStepWire
 	if err := json.Unmarshal(data, &wire); err != nil {
@@ -152,6 +184,8 @@ func (s *InteractionStep) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
+// MarshalJSON returns the bytes the step was decoded from when there are
+// any, and encodes the fields otherwise.
 func (s InteractionStep) MarshalJSON() ([]byte, error) {
 	if len(s.raw) > 0 {
 		return append([]byte(nil), s.raw...), nil
@@ -188,6 +222,7 @@ type Interaction struct {
 	Status                string             `json:"status"`
 	ServiceTier           string             `json:"service_tier,omitempty"`
 	PreviousInteractionID string             `json:"previous_interaction_id,omitempty"`
+	ContinuationToken     string             `json:"continuation_token,omitempty"`
 	Steps                 []InteractionStep  `json:"steps,omitempty"`
 	Usage                 *InteractionUsage  `json:"usage,omitempty"`
 }
@@ -361,8 +396,63 @@ func interactionAPIVersion(model, serviceTier string) string {
 	return interactionsTierAPIVersion
 }
 
-// CreateInteraction performs one synchronous Interactions API request.
+// maxContinuationHops bounds how often one answer is resumed.
+const maxContinuationHops = 8
+
+// CreateInteraction performs one synchronous Interactions API call. When the
+// answer outgrows a single request the API returns requires_continuation with
+// a token; the call is then repeated with that token until the answer is
+// complete, and the pieces are returned as one interaction. Every request is
+// observed, so each counts against the run's budgets.
 func (c *Client) CreateInteraction(ctx context.Context, req *InteractionRequest) (*Interaction, error) {
+	merged, err := c.createInteractionHop(ctx, req)
+	if err != nil {
+		return nil, err
+	}
+	for hop := 1; merged.Status == "requires_continuation"; hop++ {
+		if merged.ContinuationToken == "" {
+			return nil, errors.New("interaction requires continuation but returned no continuation token")
+		}
+		if hop > maxContinuationHops {
+			return nil, fmt.Errorf("interaction still required continuation after %d requests", maxContinuationHops)
+		}
+		next := *req
+		next.ContinuationToken = merged.ContinuationToken
+		if req.Store == nil || *req.Store {
+			// A stored interaction continues from its ID; a stateless one
+			// resends its input.
+			next.PreviousInteractionID = merged.ID
+		}
+		part, err := c.createInteractionHop(ctx, &next)
+		if err != nil {
+			return nil, err
+		}
+		part.Steps = append(merged.Steps, part.Steps...)
+		part.Usage = addInteractionUsage(merged.Usage, part.Usage)
+		merged = part
+	}
+	return merged, nil
+}
+
+func addInteractionUsage(a, b *InteractionUsage) *InteractionUsage {
+	if a == nil {
+		return b
+	}
+	if b == nil {
+		return a
+	}
+	return &InteractionUsage{
+		TotalInputTokens:   a.TotalInputTokens + b.TotalInputTokens,
+		TotalOutputTokens:  a.TotalOutputTokens + b.TotalOutputTokens,
+		TotalThoughtTokens: a.TotalThoughtTokens + b.TotalThoughtTokens,
+		TotalToolUseTokens: a.TotalToolUseTokens + b.TotalToolUseTokens,
+		TotalCachedTokens:  a.TotalCachedTokens + b.TotalCachedTokens,
+		TotalTokens:        a.TotalTokens + b.TotalTokens,
+	}
+}
+
+// createInteractionHop performs one Interactions API request.
+func (c *Client) createInteractionHop(ctx context.Context, req *InteractionRequest) (*Interaction, error) {
 	if err := validateInteractionRequest(req); err != nil {
 		return nil, err
 	}
@@ -435,7 +525,7 @@ func (c *Client) CreateInteraction(ctx context.Context, req *InteractionRequest)
 	}
 	var interaction Interaction
 	if err := json.Unmarshal(responseBody, &interaction); err != nil {
-		return nil, fmt.Errorf("decode interaction response: %w (body=%s)", err, snippetScrubbed(responseBody, c.apiKey))
+		return nil, fmt.Errorf("decode interaction response (body=%s): %w", snippetScrubbed(responseBody, c.apiKey), err)
 	}
 	// Provider diagnostics can echo request data. Preserve their useful detail
 	// without allowing our credential into downstream errors or logs.
@@ -614,6 +704,9 @@ func validateInteractionStatus(interaction *Interaction) error {
 		return errors.New("synchronous interaction unexpectedly remained queued")
 	case "in_progress":
 		return errors.New("synchronous interaction unexpectedly remained in_progress")
+	case "requires_continuation":
+		// CreateInteraction resumes these; one that reaches a caller could not be.
+		return errors.New("interaction ended unfinished: it required continuation")
 	case "requires_action":
 		if len(interaction.FunctionCalls()) == 0 {
 			return errors.New("interaction requires action but returned no function calls")
@@ -717,9 +810,9 @@ func normalizeInteractionFunctionResult(value any) any {
 }
 
 func truncateInteractionError(message string) string {
-	const max = 512
-	if len(message) <= max {
+	const limit = 512
+	if len(message) <= limit {
 		return message
 	}
-	return message[:max] + "..."
+	return message[:limit] + "..."
 }

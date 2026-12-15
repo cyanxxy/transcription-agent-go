@@ -3,15 +3,14 @@ package agents
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -153,30 +152,6 @@ func TestMapSpeakersToContext(t *testing.T) {
 	}
 }
 
-func TestValidateJudgeDecisionMonotonic(t *testing.T) {
-	good := &models.JudgeDecision{
-		Segments: []models.TranscriptSegment{
-			seg("[00:00:00]", "S", "a"),
-			seg("[00:00:05]", "S", "b"),
-		},
-	}
-	if err := ValidateJudgeDecision(good); err != nil {
-		t.Errorf("good decision returned error: %v", err)
-	}
-	bad := &models.JudgeDecision{
-		Segments: []models.TranscriptSegment{
-			seg("[00:00:10]", "S", "a"),
-			seg("[00:00:05]", "S", "b"),
-		},
-	}
-	if err := ValidateJudgeDecision(bad); err == nil {
-		t.Error("expected non-monotonic decision to fail validation")
-	}
-	if err := ValidateJudgeDecision(&models.JudgeDecision{}); err == nil {
-		t.Error("expected empty decision to fail validation")
-	}
-}
-
 func TestTranscriptionPromptUsesRelativeChunkTimestamps(t *testing.T) {
 	prompt := BuildTranscriptionPrompt("", "", &ChunkInfo{Index: 1, StartMS: 120000}, nil)
 	if !containsSubstring(prompt, "Start timestamps at [00:00:00] for this chunk") {
@@ -190,172 +165,6 @@ func TestTranscriptionSystemInstructionIsModelFamilyNeutral(t *testing.T) {
 	}
 	if !containsSubstring(transcriptionSystemInstruction, "Gemini multimodal") {
 		t.Fatalf("system prompt should describe the model family neutrally:\n%s", transcriptionSystemInstruction)
-	}
-}
-
-func TestJudgePromptExplainsEmptyCandidates(t *testing.T) {
-	prompt := buildJudgePrompt([]models.TranscriptCandidate{
-		{
-			CandidateID: "empty",
-			Label:       "Parakeet Audio",
-			Kind:        models.CandidateParakeet,
-			Notes:       []string{"Parakeet Audio unavailable: parakeet sidecar not configured"},
-		},
-		{
-			CandidateID: "gemini",
-			Label:       "Gemini",
-			Kind:        models.CandidateGemini,
-			Segments:    []models.TranscriptSegment{seg("[00:00:00]", "Speaker 1", "hello")},
-		},
-	}, "", nil, "")
-	if !containsSubstring(prompt, "Ignore empty or unavailable candidates") {
-		t.Fatalf("judge prompt should guide empty-candidate handling, got:\n%s", prompt)
-	}
-}
-
-func TestJudgeToolExecutorsReturnTranscriptSideAnalysis(t *testing.T) {
-	candidates := []models.TranscriptCandidate{
-		{
-			CandidateID: "gemini_a",
-			Label:       "Gemini A",
-			Kind:        models.CandidateGemini,
-			Segments: []models.TranscriptSegment{
-				seg("[00:00:00]", "Speaker 1", "Hello there."),
-				seg("[00:00:05]", "Speaker 1", "We should ship."),
-			},
-		},
-		{
-			CandidateID: "gemini_b",
-			Label:       "Gemini B",
-			Kind:        models.CandidateGemini,
-			Segments: []models.TranscriptSegment{
-				seg("[00:00:00]", "Speaker 1", "Hello there."),
-				seg("[00:00:07]", "Speaker 2", "We should ship it."),
-			},
-		},
-	}
-	executors := buildJudgeToolExecutors(config.DefaultQualityDeps(), candidates, nil)
-	quality, err := executors["quality_metrics"](testContext(t), gemini.FunctionCall{
-		Name: "quality_metrics",
-		Args: map[string]any{"candidate_id": "gemini_a"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	qualityMap := quality.(map[string]any)
-	if qualityMap["candidate_id"] != "gemini_a" {
-		t.Fatalf("quality response missing candidate id: %#v", qualityMap)
-	}
-	diff, err := executors["candidate_diff"](testContext(t), gemini.FunctionCall{
-		Name: "candidate_diff",
-		Args: map[string]any{"candidate_id_a": "gemini_a", "candidate_id_b": "gemini_b"},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	diffMap := diff.(map[string]any)
-	if diffMap["candidate_id_a"] != "gemini_a" || diffMap["candidate_id_b"] != "gemini_b" {
-		t.Fatalf("diff response has wrong ids: %#v", diffMap)
-	}
-}
-
-func TestJudgeAgentRunsToolLoopBeforeParsingDecision(t *testing.T) {
-	requests := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		if r.URL.Path != "/v1beta/interactions" {
-			t.Errorf("judge path = %q", r.URL.Path)
-		}
-		if r.Header.Get("Api-Revision") != "" {
-			t.Errorf("judge sent obsolete Interactions API revision header")
-		}
-		w.Header().Set("Content-Type", "application/json")
-		if requests == 1 {
-			json.NewEncoder(w).Encode(gemini.Interaction{
-				ID:     "judge_interaction_1",
-				Status: "requires_action",
-				Steps: []gemini.InteractionStep{{
-					Type:      "function_call",
-					ID:        "judge_call_1",
-					Name:      "quality_metrics",
-					Arguments: map[string]any{"candidate_id": "gemini_a"},
-				}},
-			})
-			return
-		}
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatal(err)
-		}
-		history := body["input"].([]any)
-		result := history[len(history)-1].(map[string]any)
-		if result["call_id"] != "judge_call_1" {
-			t.Errorf("judge function result call_id = %#v", result["call_id"])
-		}
-		json.NewEncoder(w).Encode(gemini.Interaction{
-			ID:     "judge_interaction_2",
-			Status: "completed",
-			Steps: []gemini.InteractionStep{{
-				Type: "model_output",
-				Content: []gemini.InteractionContent{{Type: "text", Text: `{
-					"segments":[{"timestamp":"[00:00:00]","speaker":"Speaker 1","text":"Hello there."}],
-					"selected_candidate_ids":["gemini_a"],
-					"processing_notes":["Used quality metrics tool."]
-				}`}},
-			}},
-		})
-	}))
-	defer srv.Close()
-
-	deps, err := config.NewAppDeps("test-key",
-		config.WithCandidateStrategy("single_gemini"),
-		config.WithJudgeModelName("gemini-3-flash-preview"),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer deps.Cleanup()
-	judge := NewJudgeAgent(deps, gemini.NewClient("test-key").WithEndpoint(srv.URL))
-	decision, err := judge.Run(testContext(t), JudgeInput{
-		Candidates: []models.TranscriptCandidate{{
-			CandidateID: "gemini_a",
-			Label:       "Gemini A",
-			Kind:        models.CandidateGemini,
-			Segments:    []models.TranscriptSegment{seg("[00:00:00]", "Speaker 1", "Hello there.")},
-		}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if requests != 2 {
-		t.Fatalf("expected judge to make tool-call continuation request, got %d requests", requests)
-	}
-	if len(decision.ProcessingNotes) != 1 || decision.ProcessingNotes[0] != "Used quality metrics tool." {
-		t.Fatalf("unexpected decision: %#v", decision)
-	}
-	if len(decision.ToolUsage) != 1 || decision.ToolUsage[0].Name != "quality_metrics" || decision.ToolUsage[0].Count != 1 {
-		t.Fatalf("expected quality_metrics usage to be recorded, got %#v", decision.ToolUsage)
-	}
-}
-
-func TestJudgeAgentPropagatesCancellation(t *testing.T) {
-	deps, err := config.NewAppDeps("test-key", config.WithCandidateStrategy("single_gemini"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer deps.Cleanup()
-
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	judge := NewJudgeAgent(deps, gemini.NewClient("test-key"))
-	_, err = judge.Run(ctx, JudgeInput{Candidates: []models.TranscriptCandidate{{
-		CandidateID: "gemini_a",
-		Label:       "Gemini A",
-		Kind:        models.CandidateGemini,
-		Segments:    []models.TranscriptSegment{seg("[00:00:00]", "Speaker 1", "Hello.")},
-	}}})
-	if !errors.Is(err, context.Canceled) {
-		t.Fatalf("expected context cancellation, got %v", err)
 	}
 }
 
@@ -689,54 +498,6 @@ func TestTranscriptionAgentRunUsesUploadedFileAndOffsetsChunk(t *testing.T) {
 	}
 }
 
-func TestValidateGlobalReviewDecisionRejectsInventedSpan(t *testing.T) {
-	spans := map[string]models.SpanRun{"span_0000": {SpanID: "span_0000"}}
-	err := validateGlobalReviewDecision(&models.GlobalReviewDecision{
-		Verdict: "rejudge", RejudgeSpanIDs: []string{"span_9999"},
-	}, spans)
-	if err == nil {
-		t.Fatal("global review accepted an invented span id")
-	}
-	if err := validateGlobalReviewDecision(&models.GlobalReviewDecision{Verdict: "pass"}, spans); err != nil {
-		t.Fatalf("valid pass decision rejected: %v", err)
-	}
-}
-
-func TestGlobalReviewAgentUsesReadOnlySpanTool(t *testing.T) {
-	requests := 0
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		requests++
-		w.Header().Set("Content-Type", "application/json")
-		if requests == 1 {
-			_ = json.NewEncoder(w).Encode(gemini.Interaction{
-				ID: "review_1", Status: "requires_action",
-				Steps: []gemini.InteractionStep{{Type: "function_call", ID: "call_1", Name: "span_diagnostics", Arguments: map[string]any{"span_id": "span_0000"}}},
-			})
-			return
-		}
-		_ = json.NewEncoder(w).Encode(gemini.Interaction{
-			ID: "review_2", Status: "completed",
-			Steps: []gemini.InteractionStep{{Type: "model_output", Content: []gemini.InteractionContent{{Type: "text", Text: `{"verdict":"pass","rejudge_span_ids":[],"reasons":["consistent"]}`}}}},
-		})
-	}))
-	defer srv.Close()
-	deps, err := config.NewAppDeps("key")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer deps.Cleanup()
-	agent := NewGlobalReviewAgent(deps, gemini.NewClient("key").WithEndpoint(srv.URL))
-	decision, err := agent.Run(context.Background(), []models.SpanRun{
-		{SpanID: "span_0000", Index: 0}, {SpanID: "span_0001", Index: 1},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if decision.Verdict != "pass" || decision.Method != "model" || len(decision.ToolUsage) != 1 || decision.ToolUsage[0].Name != "span_diagnostics" {
-		t.Fatalf("unexpected global review decision: %#v", decision)
-	}
-}
-
 func TestEnsureSpeakerConsistencyPreservesNames(t *testing.T) {
 	segs := []models.TranscriptSegment{
 		seg("[00:00:00]", "Alice", "a"),
@@ -870,11 +631,11 @@ func TestParseCommandArgsKeepsWindowsPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []string{`C:\Tools\parakeet.exe`, "--model", `C:\Models\nemo v2`, "--note", `It's "quoted"`, `C:\raw\path`}
-	if !reflect.DeepEqual(got, want) {
+	if !slices.Equal(got, want) {
 		t.Fatalf("parseCommandArgsFor(windows) = %#v, want %#v", got, want)
 	}
 	posix, err := parseCommandArgsFor(`plain\ value`, false)
-	if err != nil || !reflect.DeepEqual(posix, []string{"plain value"}) {
+	if err != nil || !slices.Equal(posix, []string{"plain value"}) {
 		t.Fatalf("POSIX escapes changed: %#v, %v", posix, err)
 	}
 }

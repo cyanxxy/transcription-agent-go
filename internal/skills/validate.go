@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -15,7 +16,7 @@ var reservedNameWords = []string{"anthropic", "claude"}
 var validKinds = map[string]struct{}{
 	KindFormat:   {},
 	KindStrategy: {},
-	KindJudge:    {},
+	KindReview:   {},
 	KindGeneric:  {},
 }
 
@@ -23,7 +24,7 @@ var validKinds = map[string]struct{}{
 // conventions. dirName is the skill's directory name, which must equal name.
 func (m Manifest) validate(dirName string) error {
 	if m.Name == "" {
-		return fmt.Errorf("name is required")
+		return errors.New("name is required")
 	}
 	if len(m.Name) > 64 {
 		return fmt.Errorf("name %q exceeds 64 characters", m.Name)
@@ -42,19 +43,19 @@ func (m Manifest) validate(dirName string) error {
 	}
 	desc := strings.TrimSpace(m.Description)
 	if desc == "" {
-		return fmt.Errorf("description is required")
+		return errors.New("description is required")
 	}
 	if len(desc) > 1024 {
-		return fmt.Errorf("description exceeds 1024 characters")
+		return errors.New("description exceeds 1024 characters")
 	}
 	if strings.ContainsAny(desc, "<>") {
-		return fmt.Errorf("description must not contain XML tags")
+		return errors.New("description must not contain XML tags")
 	}
 	if len(m.Compatibility) > 500 {
-		return fmt.Errorf("compatibility exceeds 500 characters")
+		return errors.New("compatibility exceeds 500 characters")
 	}
 	if _, ok := validKinds[m.Kind()]; !ok {
-		return fmt.Errorf("metadata.kind %q is not one of format/strategy/judge/generic", m.Kind())
+		return fmt.Errorf("metadata.kind %q is not one of format/strategy/review/generic", m.Kind())
 	}
 	return nil
 }

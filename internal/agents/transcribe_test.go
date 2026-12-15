@@ -32,7 +32,7 @@ func TestTranscribeSortsAnnotationsAcrossBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %#v, want %#v", got, want)
+		t.Fatalf("parseTranscribeSegments() = %#v, want %#v", got, want)
 	}
 	if resp.Steps[0].Content[0].Annotations[0].Text != "Hi!" {
 		t.Fatal("parser mutated the provider response")

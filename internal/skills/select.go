@@ -59,20 +59,6 @@ func (r *Registry) StrategyPlan(key, primaryModel, parakeetModel string) ([]conf
 	return nil, false
 }
 
-// JudgeSkill returns the first judge skill: its body (extra guidance) and its
-// allowed tool list (nil means all tools are allowed).
-func (r *Registry) JudgeSkill() (body string, allowedTools []string, ok bool) {
-	if r == nil {
-		return "", nil, false
-	}
-	for _, s := range r.List() {
-		if s.Meta.Kind() == KindJudge {
-			return s.Body, s.Meta.JudgeTools(), true
-		}
-	}
-	return "", nil, false
-}
-
 // FormatCatalog renders the level-1 (name + description) listing of format
 // skills, used to prompt the model-driven router.
 func (r *Registry) FormatCatalog() string {
