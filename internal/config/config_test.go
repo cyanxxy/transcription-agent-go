@@ -668,3 +668,38 @@ func TestReplacedModelNamesStillWork(t *testing.T) {
 		deps.Cleanup()
 	}
 }
+
+func TestOpenRouterModels(t *testing.T) {
+	t.Setenv("OPENROUTER_API_KEY", "from-env")
+	timed, err := NewTranscriptionDeps("", WithModelName(OpenRouterMicrosoftModel), WithTempDir(t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if timed.OpenRouterAPIKey != "from-env" || timed.NeedsGeminiKey() || timed.UseJudgePipeline || timed.CandidateStrategy != "single_speech" ||
+		timed.ChunkDurationMS != DefaultChunkDurationMS || timed.ChunkOverlapMS == 0 {
+		t.Fatalf("timed OpenRouter deps = %+v", timed)
+	}
+	reviewed, err := NewTranscriptionDeps("gemini", WithModelName(OpenRouterMicrosoftModel), WithSpeechReview(true), WithTempDir(t.TempDir()))
+	if err != nil || !reviewed.UseJudgePipeline || !reviewed.NeedsGeminiKey() {
+		t.Fatalf("reviewed OpenRouter deps = %+v, %v", reviewed, err)
+	}
+	for _, model := range []string{OpenRouterGeminiModel, OpenRouterMetaModel} {
+		text, err := NewTranscriptionDeps("", WithModelName(model), WithOpenRouterAPIKey(" given "), WithTempDir(t.TempDir()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Untimed text cannot be deduplicated across overlapping chunks.
+		if text.OpenRouterAPIKey != "given" || text.ChunkOverlapMS != 0 || text.ChunkDurationMS != OpenRouterTextChunkDurationMS {
+			t.Fatalf("%s deps = %+v", model, text)
+		}
+		if _, err := NewTranscriptionDeps("gemini", WithModelName(model), WithSpeechReview(true), WithTempDir(t.TempDir())); err == nil {
+			t.Fatalf("%s accepted speech review without timing", model)
+		}
+	}
+	if _, err := NewTranscriptionDeps("", WithModelName(OpenRouterMicrosoftModel), WithChunkDurationMS(900000), WithTempDir(t.TempDir())); err == nil {
+		t.Fatal("accepted a chunk above the OpenRouter upload cap")
+	}
+	if _, err := NewTranscriptionDeps("", WithModelName("openai/whisper-1"), WithTempDir(t.TempDir())); err == nil {
+		t.Fatal("accepted an OpenRouter model outside the allow-list")
+	}
+}

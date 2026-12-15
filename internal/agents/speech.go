@@ -27,6 +27,12 @@ import (
 
 // ValidateSpeechCredentials checks configuration before processing any audio.
 func ValidateSpeechCredentials(d *config.TranscriptionDeps) error {
+	if config.IsOpenRouterModel(d.ModelName) {
+		if strings.TrimSpace(d.OpenRouterAPIKey) == "" {
+			return errOpenRouterKey
+		}
+		return nil
+	}
 	switch d.ModelName {
 	case config.MetaTranscriptionModel:
 		if strings.TrimSpace(d.MetaAPIKey) == "" {
@@ -44,8 +50,9 @@ func ValidateSpeechCredentials(d *config.TranscriptionDeps) error {
 	return nil
 }
 
-// runExternalSpeech transcribes with Meta or Microsoft and returns provider
-// turns or words with absolute offsets and request-local speaker labels.
+// runExternalSpeech transcribes with Meta, Microsoft, or OpenRouter and
+// returns provider turns or words with absolute offsets and request-local
+// speaker labels.
 func (a *TranscriptionAgent) runExternalSpeech(ctx context.Context, in TranscribeInput) ([]TimedUnit, error) {
 	d := a.Deps
 	if err := ValidateSpeechCredentials(d); err != nil {
@@ -54,14 +61,18 @@ func (a *TranscriptionAgent) runExternalSpeech(ctx context.Context, in Transcrib
 	if in.AudioDurationSeconds > 600 {
 		return nil, fmt.Errorf("%s transcription is limited to 10 minutes per chunk", d.ModelName)
 	}
-	// Both APIs accept WAV. Normalize every input, including short M4A/MP4 uploads.
+	// Every API accepts WAV. Normalize every input, including short M4A/MP4 uploads.
+	sampleRate := "24000"
+	if config.IsOpenRouterModel(d.ModelName) {
+		sampleRate = openRouterSampleRate
+	}
 	wav, err := os.CreateTemp(d.TempDir, "speech-*.wav")
 	if err != nil {
 		return nil, err
 	}
 	wav.Close()
 	defer os.Remove(wav.Name())
-	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", in.AudioPath, "-vn", "-ac", "1", "-ar", "24000", "-c:a", "pcm_s16le", wav.Name())
+	cmd := exec.CommandContext(ctx, "ffmpeg", "-nostdin", "-v", "error", "-y", "-i", in.AudioPath, "-vn", "-ac", "1", "-ar", sampleRate, "-c:a", "pcm_s16le", wav.Name())
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("prepare speech WAV: %w", err)
 	}
@@ -94,7 +105,7 @@ func transcribeSpeechWAV(ctx context.Context, d *config.TranscriptionDeps, path 
 func transcribeSpeechUnits(ctx context.Context, d *config.TranscriptionDeps, path string, client *http.Client) ([]TimedUnit, error) {
 	endpoint := "https://api.meta.ai/v1/asr/transcribe"
 	key, header, auth := d.MetaAPIKey, "Authorization", "Bearer "
-	field := "request"
+	field, fileField := "request", "audio"
 	options := any(map[string]any{"model": d.ModelName, "mode": "DIARIZATION", "audioEncoding": "WAV"})
 	limit := int64(32 << 20)
 	if d.ModelName == config.MicrosoftTranscriptionModel {
@@ -118,6 +129,10 @@ func transcribeSpeechUnits(ctx context.Context, d *config.TranscriptionDeps, pat
 		// The REST reference caps audio below 250 MB; other pages differ.
 		limit = 250_000_000
 	}
+	openRouter := config.IsOpenRouterModel(d.ModelName)
+	if openRouter {
+		endpoint, key, fileField, limit = openRouterEndpoint, d.OpenRouterAPIKey, "file", openRouterUploadLimit
+	}
 	audio, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -137,19 +152,25 @@ func transcribeSpeechUnits(ctx context.Context, d *config.TranscriptionDeps, pat
 	defer os.Remove(body.Name())
 	defer body.Close()
 	writer := multipart.NewWriter(body)
-	h := textproto.MIMEHeader{}
-	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"`, field))
-	if d.ModelName == config.MetaTranscriptionModel {
-		h.Set("Content-Type", "application/json")
-	} // Azure documents definition as a plain form field.
-	part, err := writer.CreatePart(h)
-	if err != nil {
-		return nil, err
+	if openRouter {
+		if err := writeOpenRouterFields(writer, d); err != nil {
+			return nil, err
+		}
+	} else {
+		h := textproto.MIMEHeader{}
+		h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"`, field))
+		if d.ModelName == config.MetaTranscriptionModel {
+			h.Set("Content-Type", "application/json")
+		} // Azure documents definition as a plain form field.
+		part, err := writer.CreatePart(h)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.NewEncoder(part).Encode(options); err != nil {
+			return nil, err
+		}
 	}
-	if err := json.NewEncoder(part).Encode(options); err != nil {
-		return nil, err
-	}
-	part, err = writer.CreateFormFile("audio", "audio.wav")
+	part, err := writer.CreateFormFile(fileField, "audio.wav")
 	if err != nil {
 		return nil, err
 	}
@@ -208,6 +229,16 @@ func transcribeSpeechUnits(ctx context.Context, d *config.TranscriptionDeps, pat
 			return nil, errors.New("speech response exceeds 16 MiB")
 		}
 		if res.StatusCode >= 200 && res.StatusCode < 300 {
+			if openRouter {
+				units, err := parseOpenRouterUnits(d.ModelName, data)
+				if attempt < 2 && errors.Is(err, errOpenRouterProvider) {
+					if err := sleepSpeechRetry(ctx, time.Duration(1<<attempt)*time.Second); err != nil {
+						return nil, err
+					}
+					continue
+				}
+				return units, err
+			}
 			return parseSpeechUnits(d.ModelName, data)
 		}
 		// A 408 can take minutes to arrive, so it is retried only once.
@@ -233,6 +264,9 @@ func transcribeSpeechUnits(ctx context.Context, d *config.TranscriptionDeps, pat
 			hint = "reduce chunk duration"
 		case http.StatusBadRequest:
 			hint = "check audio limits and provider resource/model configuration"
+		}
+		if openRouter {
+			hint = openRouterHint(res.StatusCode)
 		}
 		if d.ModelName == config.MicrosoftTranscriptionModel {
 			switch {

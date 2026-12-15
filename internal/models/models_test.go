@@ -227,3 +227,11 @@ func TestParseLanguageCodes(t *testing.T) {
 		t.Error("accepted more than MaxLanguageCodes codes")
 	}
 }
+
+func TestPlainTextModes(t *testing.T) {
+	for mode, want := range map[string]bool{"": false, "verbatim": false, "smart": true, "text": true} {
+		if got := (&TranscriptResult{TranscriptionMode: mode}).PlainText(); got != want {
+			t.Errorf("PlainText() with mode %q = %v, want %v", mode, got, want)
+		}
+	}
+}

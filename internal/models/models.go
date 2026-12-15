@@ -483,8 +483,9 @@ type TranscriptResult struct {
 	Quality        TranscriptQuality   `json:"quality"`
 	ProcessingTime float64             `json:"processing_time"`
 	ModelUsed      string              `json:"model_used"`
-	// TranscriptionMode is "smart" for Gemini Transcribe's cleaned-up text,
-	// which has no speakers or timing; it is empty otherwise.
+	// TranscriptionMode is "smart" for Gemini Transcribe's cleaned-up text
+	// and "text" for an OpenRouter model that returned text only. Neither
+	// has speakers or timing; it is empty otherwise.
 	TranscriptionMode         string                `json:"transcription_mode,omitempty"`
 	CreatedAt                 time.Time             `json:"created_at"`
 	Edited                    bool                  `json:"edited"`
@@ -503,7 +504,7 @@ type TranscriptResult struct {
 // PlainText reports whether the transcript is text only: its segments are
 // lines without speakers or timing, so they read as a document.
 func (r *TranscriptResult) PlainText() bool {
-	return r.TranscriptionMode == "smart"
+	return r.TranscriptionMode == "smart" || r.TranscriptionMode == "text"
 }
 
 // FullText returns the transcript without timestamps.

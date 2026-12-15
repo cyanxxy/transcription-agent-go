@@ -22,6 +22,7 @@ type cliCredentials struct {
 	MetaAPIKey          string `json:"meta_api_key,omitempty"`
 	AzureSpeechKey      string `json:"azure_speech_key,omitempty"`
 	AzureSpeechEndpoint string `json:"azure_speech_endpoint,omitempty"`
+	OpenRouterAPIKey    string `json:"openrouter_api_key,omitempty"`
 }
 
 func credentialsPath() (string, error) {
@@ -123,6 +124,19 @@ func applyStoredCredentials(model string, apiKey *string, needsGemini bool) erro
 }
 
 func applyStoredSpeechCredentials(model string) error {
+	if config.IsOpenRouterModel(model) {
+		if os.Getenv("OPENROUTER_API_KEY") != "" {
+			return nil
+		}
+		credentials, err := loadCredentials()
+		if err != nil {
+			return err
+		}
+		if credentials.OpenRouterAPIKey != "" {
+			return os.Setenv("OPENROUTER_API_KEY", credentials.OpenRouterAPIKey)
+		}
+		return nil
+	}
 	if model == config.MetaTranscriptionModel {
 		if os.Getenv("META_API_KEY") != "" {
 			return nil
@@ -171,11 +185,12 @@ func runAuth(args []string) error {
 			microsoft = "configured"
 		}
 		fmt.Printf("microsoft: %s\n", microsoft)
+		fmt.Printf("openrouter: %s\n", credentialStatus(os.Getenv("OPENROUTER_API_KEY"), credentials.OpenRouterAPIKey))
 		return nil
 	}
 	if len(args) != 2 || (args[0] != "set" && args[0] != "remove") ||
-		(args[1] != "gemini" && args[1] != "meta" && args[1] != "microsoft") {
-		return errors.New("usage: transcriber-cli auth status | auth set <gemini|meta|microsoft> | auth remove <gemini|meta|microsoft>")
+		(args[1] != "gemini" && args[1] != "meta" && args[1] != "microsoft" && args[1] != "openrouter") {
+		return errors.New("usage: transcriber-cli auth status | auth set <gemini|meta|microsoft|openrouter> | auth remove <gemini|meta|microsoft|openrouter>")
 	}
 	provider := args[1]
 	credentials, err := loadCredentials()
@@ -191,6 +206,8 @@ func runAuth(args []string) error {
 		case "microsoft":
 			credentials.AzureSpeechKey = ""
 			credentials.AzureSpeechEndpoint = ""
+		case "openrouter":
+			credentials.OpenRouterAPIKey = ""
 		}
 		_, err := saveCredentials(credentials)
 		if err != nil {
@@ -204,9 +221,10 @@ func runAuth(args []string) error {
 		return errors.New("auth set needs an interactive terminal; run it yourself rather than pasting a key into chat")
 	}
 	label := map[string]string{
-		"gemini":    "Gemini API key",
-		"meta":      "Meta API key",
-		"microsoft": "Azure Speech key",
+		"gemini":     "Gemini API key",
+		"meta":       "Meta API key",
+		"microsoft":  "Azure Speech key",
+		"openrouter": "OpenRouter API key",
 	}[provider]
 	fmt.Fprintf(os.Stderr, "%s: ", label)
 	secret, err := term.ReadPassword(int(os.Stdin.Fd()))
@@ -245,6 +263,8 @@ func setProviderCredentials(credentials *cliCredentials, provider, key string, i
 		credentials.GeminiAPIKey = key
 	case "meta":
 		credentials.MetaAPIKey = key
+	case "openrouter":
+		credentials.OpenRouterAPIKey = key
 	case "microsoft":
 		fmt.Fprint(output, "Azure Speech HTTPS endpoint: ")
 		endpoint, err := bufio.NewReader(input).ReadString('\n')

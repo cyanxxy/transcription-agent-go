@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -351,6 +352,10 @@ func (w *Workflow) Transcribe(ctx context.Context, in TranscribeInput) (*models.
 	transcriptionMode := ""
 	if runDeps.TranscriptionMode == config.TranscriptionModeSmart {
 		transcriptionMode = runDeps.TranscriptionMode
+	}
+	if model, ok := config.OpenRouterModels[runDeps.ModelName]; ok && !model.Timed &&
+		!slices.ContainsFunc(finalSegments, func(seg models.TranscriptSegment) bool { return seg.Start != nil }) {
+		transcriptionMode = config.TranscriptionModeText
 	}
 	result := &models.TranscriptResult{
 		Segments:                  finalSegments,

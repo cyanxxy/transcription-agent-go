@@ -146,6 +146,13 @@ func TestProviderKeysSaveRemoveAndReload(t *testing.T) {
 	default:
 		t.Fatal("saving a key did not release queued jobs")
 	}
+	resp, out = call(http.MethodPost, "/api/config/keys", `{"provider":"openrouter","api_key":"or-key"}`)
+	if status(out, "openrouter")["source"] != "saved" || strings.Contains(resp.Body.String(), "or-key") || s.savedOpenRouterKey() != "or-key" {
+		t.Fatalf("save openrouter: %v", out)
+	}
+	if _, out = call(http.MethodDelete, "/api/config/keys?provider=openrouter", ""); status(out, "openrouter")["configured"] != false {
+		t.Fatalf("remove openrouter: %v", out)
+	}
 	if meta, azureKey, _ := s.savedSpeechCredentials(); meta != "meta-key" || azureKey != "azure-key" {
 		t.Fatalf("saved credentials = %q %q", meta, azureKey)
 	}

@@ -2,7 +2,7 @@
 
 # Transcription Agent
 
-**Turn recordings into speaker-labeled, timestamped transcripts with Gemini, Microsoft, or Meta.**
+**Turn recordings into speaker-labeled, timestamped transcripts with Gemini, Microsoft, Meta, or OpenRouter.**
 
 [![CI](https://github.com/cyanxxy/transcription-agent-go/actions/workflows/ci.yml/badge.svg)](https://github.com/cyanxxy/transcription-agent-go/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/cyanxxy/transcription-agent-go)](https://github.com/cyanxxy/transcription-agent-go/releases/latest)
@@ -23,7 +23,7 @@
 | **Word for word, or cleaned up** | Keep every word with speakers and timing, or get tidy text with fillers removed and lists, dates, and numbers formatted. |
 | **Long recordings** | Audio is split at pauses, transcribed in parallel, and stitched back into one transcript. |
 | **Export anywhere** | Word, Markdown, text, SRT, WebVTT, CSV, or JSON, with the speaker names you choose. |
-| **Your choice of model** | Gemini Transcribe 1 by default, Microsoft or Meta speech models, or a Gemini model whose transcript a review agent checks against the audio. |
+| **Your choice of model** | Gemini Transcribe 1 by default, Microsoft or Meta speech models (directly or through OpenRouter), or a Gemini model whose transcript a review agent checks against the audio. |
 | **Fast to use** | Search transcripts and commands with ⌘K (Ctrl+K); play, copy, and move between lines from the keyboard. Light and dark themes. |
 | **Built to run** | A web app (Transcription Studio) and a single-binary CLI. Jobs survive restarts. Linux, macOS, Windows, and Docker. |
 
@@ -76,6 +76,7 @@ Add keys in the web app (**API keys**, from the server's own machine), with the 
 | Gemini | `GEMINI_API_KEY` | `transcriber-cli auth set gemini` |
 | Microsoft | `AZURE_SPEECH_KEY`, `AZURE_SPEECH_ENDPOINT` | `transcriber-cli auth set microsoft` |
 | Meta | `META_API_KEY` | `transcriber-cli auth set meta` |
+| OpenRouter | `OPENROUTER_API_KEY` | `transcriber-cli auth set openrouter` |
 
 Keys are stored on the server with owner-only permissions and never reach the browser.
 
@@ -88,6 +89,16 @@ Keys are stored on the server with owner-only permissions and never reach the br
 | `gemini-transcribe-1` | **Default.** Speakers and word timing, or cleaned-up text in [smart mode](#transcription-style) |
 | `MAI-Transcribe-2.5` | Microsoft (preview); needs a Standard Speech resource in a [supported region](https://learn.microsoft.com/azure/ai-services/speech-service/regions). Limited to 100 hours of audio a day |
 | `muse-voice-transcribe-1.0` | Meta; speaker turns |
+
+**Through OpenRouter.** One [OpenRouter](https://openrouter.ai/docs/guides/overview/multimodal/stt) key instead of a key per provider. Only these three models are supported, named by their OpenRouter slugs.
+
+| Model | Notes |
+|---|---|
+| `microsoft/mai-transcribe-2.5` | Speakers and word timing; can be checked by the review agent |
+| `google/gemini-3.5-transcribe` | Text only: OpenRouter offers no timestamps or speakers for it |
+| `meta/muse-voice-transcribe-1.0` | Text only, as above |
+
+A text-only model gives plain text like [smart mode](#transcription-style): no speakers or timing, and no `srt` or `vtt` export.
 
 **Review agent.** For hard audio: the model transcribes the recording, then a review agent checks the transcript. It can listen to parts of the audio again, ask another model for a second opinion on a section, correct lines, and flag what it could not resolve. It picks up [skills](.skills/) such as speaker labeling or multilingual audio when it needs them.
 
@@ -130,7 +141,7 @@ Smart mode cannot be combined with the review agent.
 The format follows the `-o` extension: `.txt` `.md` `.docx` `.srt` `.vtt` `.csv` `.json`. Without `-o`, the transcript goes to stdout and progress to stderr.
 
 - Options go before or after the audio file; one file per run.
-- `--terms` and `--keywords` are sent to Gemini Transcribe 1 and MAI-Transcribe-2.5 as a vocabulary list.
+- `--terms` and `--keywords` are sent to Gemini Transcribe 1, MAI-Transcribe-2.5, and the OpenRouter models as a vocabulary list.
 - The input and output paths are checked before any audio is sent.
 - Ctrl-C stops the run; press it again to quit at once. Exit codes: `1` failed, `2` bad usage, `130` interrupted.
 

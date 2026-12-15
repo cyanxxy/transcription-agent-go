@@ -20,6 +20,11 @@ const (
 	TranscriptionModeSmart    = "smart"
 )
 
+// TranscriptionModeText is reported on a result, never requested: an
+// OpenRouter model returned text without timing or speakers. Like smart text,
+// it is exported as a document.
+const TranscriptionModeText = "text"
+
 // MaxCustomVocabularyTerms is Gemini Transcribe's custom_vocabulary limit.
 const MaxCustomVocabularyTerms = 1000
 
@@ -29,10 +34,45 @@ const (
 	MicrosoftTranscriptionModel = "MAI-Transcribe-2.5"
 )
 
-// IsExternalSpeechModel reports whether model is served by Meta or Microsoft
-// and so needs that provider's key instead of a Gemini key.
+// Speech models served through OpenRouter's transcription endpoint, named by
+// their OpenRouter slugs.
+const (
+	OpenRouterMicrosoftModel = "microsoft/mai-transcribe-2.5"
+	OpenRouterGeminiModel    = "google/gemini-3.5-transcribe"
+	OpenRouterMetaModel      = "meta/muse-voice-transcribe-1.0"
+)
+
+// OpenRouterModel is what OpenRouter's transcription catalog
+// (GET /api/v1/audio/transcriptions/models, checked 2026-12-15) lists for a
+// model. A parameter the catalog does not list is rejected with HTTP 400.
+type OpenRouterModel struct {
+	Label string
+	// Verbose is response_format verbose_json, which carries segments.
+	Verbose bool
+	// Timed is timestamp_granularities and diarize: word timing and speakers.
+	// Without it a request may return text only, which a run places at the
+	// start of the section it was transcribed from.
+	Timed bool
+}
+
+// OpenRouterModels is the allow-list of models a run may use through
+// OpenRouter.
+var OpenRouterModels = map[string]OpenRouterModel{
+	OpenRouterMicrosoftModel: {Label: "MAI-Transcribe 2.5 (OpenRouter)", Verbose: true, Timed: true},
+	OpenRouterGeminiModel:    {Label: "Gemini 3.5 Transcribe (OpenRouter)", Verbose: true},
+	OpenRouterMetaModel:      {Label: "Muse Voice Transcribe 1.0 (OpenRouter)"},
+}
+
+// IsOpenRouterModel reports whether model is served through OpenRouter.
+func IsOpenRouterModel(model string) bool {
+	_, ok := OpenRouterModels[model]
+	return ok
+}
+
+// IsExternalSpeechModel reports whether model is served by Meta, Microsoft,
+// or OpenRouter and so needs that provider's key instead of a Gemini key.
 func IsExternalSpeechModel(model string) bool {
-	return model == MetaTranscriptionModel || model == MicrosoftTranscriptionModel
+	return model == MetaTranscriptionModel || model == MicrosoftTranscriptionModel || IsOpenRouterModel(model)
 }
 
 // IsDirectSpeechModel reports whether model is a dedicated speech model,
@@ -50,9 +90,11 @@ const DefaultJudgeModel = "gemini-4-hydrogen"
 // 14 minutes leaves room for adaptive silence boundaries. Smart mode has no
 // diarization, so it is bounded only by how long one synchronous request
 // should run. Review-pipeline models compare candidates per span and keep
-// short chunks.
+// short chunks. An OpenRouter model without timing returns text only, and that
+// text is placed at the start of its chunk, so those chunks are a minute long.
 const (
 	DefaultChunkDurationMS           = 120000
+	OpenRouterTextChunkDurationMS    = 60000
 	TranscribeDefaultChunkDurationMS = 840000
 	TranscribeMaxChunkDurationMS     = 900000
 	SmartDefaultChunkDurationMS      = 1500000
@@ -191,6 +233,7 @@ type TranscriptionDeps struct {
 	MetaAPIKey          string
 	AzureSpeechKey      string
 	AzureSpeechEndpoint string
+	OpenRouterAPIKey    string
 	ModelName           string
 	JudgeModelName      string
 	// LanguageCodes are per-run BCP-47 hints from the user's context. They
@@ -248,6 +291,7 @@ func NewTranscriptionDeps(apiKey string, opts ...TranscriptionOption) (*Transcri
 		MetaAPIKey:                 os.Getenv("META_API_KEY"),
 		AzureSpeechKey:             os.Getenv("AZURE_SPEECH_KEY"),
 		AzureSpeechEndpoint:        os.Getenv("AZURE_SPEECH_ENDPOINT"),
+		OpenRouterAPIKey:           os.Getenv("OPENROUTER_API_KEY"),
 		ModelName:                  DefaultTranscriptionModel,
 		JudgeModelName:             DefaultJudgeModel,
 		CandidateStrategy:          "dual_gemini",
@@ -292,8 +336,15 @@ func NewTranscriptionDeps(apiKey string, opts ...TranscriptionOption) (*Transcri
 	if smart && d.SpeechReview {
 		return nil, errors.New("transcription_mode smart has no timestamps or speakers and cannot be combined with speech_review")
 	}
+	openRouter, viaOpenRouter := OpenRouterModels[d.ModelName]
+	if viaOpenRouter && !openRouter.Timed && d.SpeechReview {
+		return nil, fmt.Errorf("%s returns no word timing through OpenRouter and cannot be combined with speech_review", d.ModelName)
+	}
 	if d.ChunkDurationMS == 0 {
 		d.ChunkDurationMS = DefaultChunkDurationMS
+		if viaOpenRouter && !openRouter.Timed {
+			d.ChunkDurationMS = OpenRouterTextChunkDurationMS
+		}
 		if d.ModelName == DefaultTranscriptionModel {
 			d.ChunkDurationMS = TranscribeDefaultChunkDurationMS
 			if smart {
@@ -302,7 +353,7 @@ func NewTranscriptionDeps(apiKey string, opts ...TranscriptionOption) (*Transcri
 		}
 	}
 	if _, ok := SupportedGeminiModels[d.ModelName]; !ok && !IsExternalSpeechModel(d.ModelName) {
-		return nil, fmt.Errorf("unsupported model: %s (supported: %s)", d.ModelName, sortedKeys(SupportedGeminiModels)+", "+MetaTranscriptionModel+", "+MicrosoftTranscriptionModel)
+		return nil, fmt.Errorf("unsupported model: %s (supported: %s)", d.ModelName, sortedKeys(SupportedGeminiModels)+", "+MetaTranscriptionModel+", "+MicrosoftTranscriptionModel+", "+sortedKeys(OpenRouterModels))
 	}
 	if _, ok := SupportedGeminiModels[d.JudgeModelName]; !ok || d.JudgeModelName == DefaultTranscriptionModel {
 		return nil, fmt.Errorf("unsupported judge_model_name: %s (supported: %s)", d.JudgeModelName, sortedKeys(SupportedGeminiModels))
@@ -349,17 +400,22 @@ func NewTranscriptionDeps(apiKey string, opts ...TranscriptionOption) (*Transcri
 			return nil, fmt.Errorf("%s chunk_duration_ms must not exceed %d with %s chunking in verbatim mode", DefaultTranscriptionModel, maxChunkMS, d.ChunkStrategy)
 		}
 	}
-	if smart {
-		// Smart text has no word timing to deduplicate overlapping audio.
+	if smart || (viaOpenRouter && !openRouter.Timed) {
+		// Text without word timing cannot be deduplicated where chunks overlap.
 		d.ChunkOverlapMS = 0
 	}
 	if IsExternalSpeechModel(d.ModelName) {
 		// Meta documents 10 minutes per request. Microsoft publishes no number,
 		// but says diarization is limited to shorter recordings in preview and
 		// longer requests time out; failures are reported from 15 minutes.
+		// OpenRouter caps an upload at 25 MB, about 13 minutes of the 16 kHz
+		// WAV a run sends.
 		provider, limit := "meta", 600000
-		if d.ModelName == MicrosoftTranscriptionModel {
+		switch {
+		case d.ModelName == MicrosoftTranscriptionModel:
 			provider = "microsoft"
+		case viaOpenRouter:
+			provider = "openrouter"
 		}
 		if d.ChunkStrategy == "adaptive" {
 			limit -= 30000
@@ -434,7 +490,8 @@ func (d *TranscriptionDeps) ApplyModelCapabilities() {
 }
 
 // NeedsGeminiKey reports whether the run calls Gemini: every Gemini model,
-// and Meta or Microsoft when the Gemini review agent checks their output.
+// and Meta, Microsoft, or OpenRouter when the Gemini review agent checks their
+// output.
 func (d *TranscriptionDeps) NeedsGeminiKey() bool {
 	return !IsExternalSpeechModel(d.ModelName) || d.UseJudgePipeline
 }
@@ -484,6 +541,9 @@ func (d *TranscriptionDeps) ResolveCandidateSpecs() []CandidateSpec {
 	}
 	if IsExternalSpeechModel(d.ModelName) {
 		primary = CandidateSpec{CandidateID: d.ModelName, Label: d.ModelName, Kind: "speech", ModelName: d.ModelName}
+		if model, ok := OpenRouterModels[d.ModelName]; ok {
+			primary.Label = model.Label
+		}
 	}
 	specs := []CandidateSpec{primary}
 	switch d.CandidateStrategy {
@@ -569,6 +629,16 @@ func WithMetaAPIKey(key string) TranscriptionOption {
 	return func(d *TranscriptionDeps) {
 		if strings.TrimSpace(key) != "" {
 			d.MetaAPIKey = strings.TrimSpace(key)
+		}
+	}
+}
+
+// WithOpenRouterAPIKey sets the OpenRouter key when one is given; otherwise
+// OPENROUTER_API_KEY from the environment is kept.
+func WithOpenRouterAPIKey(key string) TranscriptionOption {
+	return func(d *TranscriptionDeps) {
+		if strings.TrimSpace(key) != "" {
+			d.OpenRouterAPIKey = strings.TrimSpace(key)
 		}
 	}
 }
