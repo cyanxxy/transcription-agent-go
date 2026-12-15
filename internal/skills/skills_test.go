@@ -47,15 +47,14 @@ metadata:
 Emit two Gemini candidates.
 `
 
-const judgeSkill = `---
-name: transcript-judging
-description: Guides the judge to compare candidates conservatively.
+const reviewSkill = `---
+name: resolving-disagreements
+description: Settles places where two transcripts differ.
 metadata:
-  kind: judge
-  judge_tools: quality_metrics,candidate_diff
+  kind: review
 ---
-# Judging
-Prefer conservative wording.
+# Resolving disagreements
+Listen before choosing.
 `
 
 func TestParseSkillMD(t *testing.T) {
@@ -121,7 +120,7 @@ func TestLoadAndSelect(t *testing.T) {
 	root := t.TempDir()
 	writeSkill(t, root, "transcribing-medical", medicalSkill)
 	writeSkill(t, root, "dual-gemini", dualStrategySkill)
-	writeSkill(t, root, "transcript-judging", judgeSkill)
+	writeSkill(t, root, "resolving-disagreements", reviewSkill)
 
 	reg, err := Load(root)
 	if err != nil {
@@ -136,12 +135,8 @@ func TestLoadAndSelect(t *testing.T) {
 	if _, ok := reg.FormatBody("nonexistent"); ok {
 		t.Error("unexpected format match")
 	}
-	body, allowed, ok := reg.JudgeSkill()
-	if !ok || body == "" {
-		t.Errorf("judge skill lookup failed")
-	}
-	if len(allowed) != 2 {
-		t.Errorf("judge allowed tools = %v", allowed)
+	if skill, ok := reg.Get("resolving-disagreements"); !ok || skill.Meta.Kind() != KindReview || skill.Body == "" {
+		t.Errorf("review skill lookup failed")
 	}
 }
 
@@ -252,8 +247,8 @@ func TestLoadShippedSkills(t *testing.T) {
 	if err != nil {
 		t.Fatalf("shipped skills failed to load cleanly: %v", err)
 	}
-	if reg.Len() < 11 {
-		t.Fatalf("expected >=11 shipped skills, got %d", reg.Len())
+	if reg.Len() < 14 {
+		t.Fatalf("expected >=14 shipped skills, got %d", reg.Len())
 	}
 	for _, f := range []string{"meeting", "interview", "lecture", "podcast", "legal", "medical", "technical"} {
 		if _, ok := reg.FormatBody(f); !ok {
@@ -265,8 +260,10 @@ func TestLoadShippedSkills(t *testing.T) {
 			t.Errorf("missing/empty strategy plan for %q", s)
 		}
 	}
-	if _, allowed, ok := reg.JudgeSkill(); !ok || len(allowed) != 4 {
-		t.Errorf("judge skill missing or wrong tool count: ok=%v allowed=%v", ok, allowed)
+	for _, name := range []string{"reviewing-transcripts", "resolving-disagreements", "labeling-speakers", "handling-multilingual-audio"} {
+		if skill, ok := reg.Get(name); !ok || skill.Meta.Kind() != KindReview || skill.Body == "" {
+			t.Errorf("missing review skill %q", name)
+		}
 	}
 	if got, err := reg.Resource("transcribing-medical", "references/drug-names.md"); err != nil || got == "" {
 		t.Errorf("level-3 resource read failed: err=%v", err)

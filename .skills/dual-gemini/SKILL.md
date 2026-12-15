@@ -1,6 +1,6 @@
 ---
 name: dual-gemini
-description: Generates two Gemini candidates (primary plus an automatically chosen secondary model) so the judge can cross-check disagreements. Use when accuracy matters more than latency or cost.
+description: Makes a second Gemini model available to the review agent for second opinions, alongside the primary model. Use when accuracy matters more than latency or cost.
 metadata:
   kind: strategy
   strategies: dual_gemini
@@ -9,6 +9,6 @@ metadata:
 ---
 # Dual Gemini Strategy
 
-Emit one candidate from the primary model and one from a complementary secondary
-model (resolved automatically). The judge compares them and prefers the more
-conservative wording where they disagree.
+The primary model writes the first transcript. A complementary second model
+(chosen automatically) is available to the review agent, which asks it to
+transcribe a section again where it wants an independent opinion.

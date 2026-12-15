@@ -78,9 +78,14 @@ type ModelCallObservation struct {
 	Usage     *UsageMetadata
 }
 
+// A ModelCallObserver is told about each model call. An error it returns
+// fails that call, which is how a run enforces its token budget.
 type ModelCallObserver func(ModelCallObservation) error
+
 type modelCallObserverContextKey struct{}
 
+// WithModelCallObserver returns a context whose model calls are reported to
+// observer.
 func WithModelCallObserver(ctx context.Context, observer ModelCallObserver) context.Context {
 	return context.WithValue(ctx, modelCallObserverContextKey{}, observer)
 }
@@ -558,7 +563,7 @@ func (c *Client) GenerateContentWithTools(
 	maxTurns int,
 ) (*GenerateResponse, error) {
 	if req == nil {
-		return nil, fmt.Errorf("nil generate request")
+		return nil, errors.New("nil generate request")
 	}
 	if maxTurns <= 0 {
 		maxTurns = 3
@@ -590,7 +595,7 @@ func (c *Client) GenerateContentWithTools(
 			Parts: responseParts,
 		})
 	}
-	return nil, fmt.Errorf("tool loop ended without final response")
+	return nil, errors.New("tool loop ended without final response")
 }
 
 // GenerateContent calls the Gemini generateContent endpoint.
@@ -625,7 +630,7 @@ func (c *Client) GenerateContent(ctx context.Context, model string, req *Generat
 	}
 	var out GenerateResponse
 	if err := json.Unmarshal(body, &out); err != nil {
-		return nil, fmt.Errorf("decode response: %w (body=%s)", err, snippetScrubbed(body, c.apiKey))
+		return nil, fmt.Errorf("decode response (body=%s): %w", snippetScrubbed(body, c.apiKey), err)
 	}
 	if err := observeModelCall(ctx, ModelCallObservation{Phase: "after_response", Operation: operation, Usage: out.UsageMetadata}); err != nil {
 		return nil, err

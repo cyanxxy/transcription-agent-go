@@ -333,7 +333,7 @@ func (j *job) appendPreparedEventsLocked(prepared []sseEvent) ([]sseEvent, int64
 	}
 	if !info.Mode().IsRegular() {
 		_ = file.Close()
-		return nil, -1, fmt.Errorf("event journal is not a regular file")
+		return nil, -1, errors.New("event journal is not a regular file")
 	}
 	checkpoint := info.Size()
 	if _, err := file.Seek(checkpoint, io.SeekStart); err != nil {

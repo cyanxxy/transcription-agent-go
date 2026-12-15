@@ -11,9 +11,10 @@
     'gemini-4-hydrogen': { label: 'Gemini 4 Hydrogen', provider: 'gemini', direct: false, languages: true },
     'gemini-3.5-flash-lite': { label: 'Gemini 3.5 Flash-Lite', provider: 'gemini', direct: false, languages: true },
     'gemini-4-neon': { label: 'Gemini 4 Neon', provider: 'gemini', direct: false, languages: true },
+    'gemini-4-carbon': { label: 'Gemini 4 Carbon', provider: 'gemini', direct: false, languages: true },
   };
   // Saved settings can name a model that was replaced.
-  const REPLACED_MODELS = { 'gemini-3.8-flash': 'gemini-4-hydrogen', 'gemini-3.5-transcribe': 'gemini-transcribe-1', 'gemini-4-argon': 'gemini-4-neon', 'MAI-Transcribe-2': 'MAI-Transcribe-2.5' };
+  const REPLACED_MODELS = { 'gemini-3.8-flash': 'gemini-4-hydrogen', 'gemini-3.5-transcribe': 'gemini-transcribe-1', 'MAI-Transcribe-2': 'MAI-Transcribe-2.5' };
   // Thinking levels beyond low, medium, and high.
   const EXTRA_THINKING = { 'gemini-3.5-flash-lite': ['minimal'], 'gemini-4-hydrogen': ['xhigh'] };
   const PROVIDERS = { gemini: 'Gemini', microsoft: 'Microsoft', meta: 'Meta' };
@@ -31,6 +32,7 @@
   const SPEAKER_COLORS = Array.from({ length: 8 }, (_, i) => `var(--sp-${i + 1})`);
   const GAP_SPEAKER = 'Untranscribed';
   const HISTORY_KEY = 'transcription-history';
+  const HISTORY_LIMIT = 200;
   const ACTIVE_JOB_KEY = 'transcription-job-id';
   const TOKEN_KEY = 'transcription-access-token';
 
@@ -38,7 +40,7 @@
   const form = $('upload-form');
   const speechReview = $('speech-review');
   const transcriptionMode = form.elements.namedItem('transcription_mode');
-  // Smart mode has no speakers or timing for a judge to check, so it turns
+  // Smart mode has no speakers or timing for a reviewer to check, so it turns
   // double-checking off.
   const smartMode = () => Boolean((MODELS[selectedModel()] || {}).modes) && transcriptionMode.value === 'smart';
   const wantsSpeechReview = () => speechReview.checked && !smartMode();
@@ -843,7 +845,7 @@
         ? 'Add an API key for Gemini, Microsoft, or Meta to start transcribing.'
         : missing.includes(info.provider)
           ? `Add a ${PROVIDERS[info.provider]} API key to use ${info.label}.`
-          : 'Double-checking with a judge needs a Gemini API key.';
+          : 'Double-checking with a reviewer needs a Gemini API key.';
     }
     document.querySelectorAll('[data-key-badge]').forEach((badge) => {
       badge.hidden = !serverConfig || noKeys || providerConfigured(badge.dataset.keyBadge);
@@ -918,7 +920,7 @@
   const REMEMBERED_FIELDS = [
     'model_name', 'transcription_mode', 'language_codes', 'remove_fillers', 'speech_review', 'judge_model_name',
     'candidate_strategy', 'expected_format', 'transcription_thinking_level', 'judge_thinking_level',
-    'service_tier', 'use_judge_pipeline', 'agentic_mode', 'auto_format', 'chunk_strategy', 'chunk_concurrency',
+    'service_tier', 'use_judge_pipeline', 'auto_format', 'chunk_strategy', 'chunk_concurrency',
   ];
 
   function saveSettings() {
@@ -1054,7 +1056,7 @@
   }
 
   function writeHistory(items) {
-    storage.set(localStorage, HISTORY_KEY, JSON.stringify(items.slice(0, 20)));
+    storage.set(localStorage, HISTORY_KEY, JSON.stringify(items.slice(0, HISTORY_LIMIT)));
   }
 
   function rememberJob(entry) {
@@ -1184,26 +1186,83 @@
     else openJob(item.id, item.name, item.model);
   }
 
+  const SERVER_STATUS = { succeeded: 'done', failed: 'failed', canceled: 'canceled', awaiting_review: 'review', expired: 'expired' };
+
+  // The server records a rejected review as a failed job.
+  function reconciledStatus(item, status) {
+    return item.status === 'rejected' && status === 'failed' ? 'rejected' : status;
+  }
+
+  // The server is the source of truth for which transcripts still exist. On
+  // this computer it lists them all, so the history also shows jobs started
+  // in another browser, and entries it no longer holds are marked expired.
+  async function syncHistoryFromServer() {
+    const asked = Date.now();
+    const response = await fetch('/api/jobs', { cache: 'no-store', headers: authHeaders() });
+    if (!response.ok) return false;
+    const { jobs } = await response.json();
+    if (!Array.isArray(jobs)) return false;
+    const held = new Map(jobs.filter((job) => job && typeof job.job_id === 'string').map((job) => [job.job_id, job]));
+    const items = readHistory();
+    const local = new Set(items.map((item) => item.id));
+    items.forEach((item) => {
+      const job = held.get(item.id);
+      if (!job) {
+        // Remembered after the list was taken: the server has it, just not in this answer.
+        if (item.at < asked && item.id !== currentJobId) item.status = 'expired';
+        return;
+      }
+      const finished = Date.parse(job.finished_at);
+      if (!Number.isNaN(finished)) item.finishedAt = finished;
+      // Once on screen, the job's own stream is the source of truth.
+      if (item.id !== currentJobId) item.status = reconciledStatus(item, SERVER_STATUS[job.status] || 'running');
+    });
+    held.forEach((job, id) => {
+      if (local.has(id)) return;
+      const at = Date.parse(job.created_at);
+      const finished = Date.parse(job.finished_at);
+      items.push({
+        id,
+        name: job.filename || '',
+        model: job.model || '',
+        at: Number.isNaN(at) ? asked : at,
+        status: SERVER_STATUS[job.status] || 'running',
+        ...(Number.isNaN(finished) ? {} : { finishedAt: finished }),
+      });
+    });
+    items.sort((a, b) => (b.at || 0) - (a.at || 0));
+    writeHistory(items);
+    renderHistory();
+    return true;
+  }
+
   // Jobs whose outcome this browser has not seen: left running in the
   // background, waiting for review, or finished while the page was closed.
-  let refreshing = false;
-  async function refreshStatuses() {
-    if (refreshing) return;
-    refreshing = true;
-    const known = { succeeded: 'done', failed: 'failed', canceled: 'canceled', awaiting_review: 'review', expired: 'expired' };
+  // Used when the server will not list its jobs (another computer).
+  async function pollOpenJobs() {
     const open = readHistory().filter((item) => item.id !== currentJobId && !(isFinal(item.status) && item.finishedAt));
     await Promise.all(open.map(async (item) => {
       try {
         const response = await fetch(`/api/jobs/${encodeURIComponent(item.id)}`);
-        const found = response.ok ? known[(await response.json()).status] || 'running' : '';
+        const found = response.ok ? SERVER_STATUS[(await response.json()).status] || 'running' : '';
         const status = response.status === 404 ? 'expired' : found;
-        // Once on screen, the job's own stream is the source of truth.
         if (!status || item.id === currentJobId) return;
-        // The server records a rejected review as a failed job.
-        updateJob(item.id, { status: item.status === 'rejected' && status !== 'expired' ? 'rejected' : status });
+        updateJob(item.id, { status: reconciledStatus(item, status) });
       } catch (_) { /* offline: keep the last known state */ }
     }));
-    refreshing = false;
+  }
+
+  let refreshing = false;
+  async function refreshStatuses() {
+    if (refreshing) return;
+    refreshing = true;
+    try {
+      let synced = false;
+      try { synced = await syncHistoryFromServer(); } catch (_) { /* offline or not listable */ }
+      if (!synced) await pollOpenJobs();
+    } finally {
+      refreshing = false;
+    }
   }
   window.setInterval(() => {
     if (document.hidden) return;
@@ -1216,7 +1275,7 @@
   const STAGE_ORDER = ['upload', 'prepare', 'transcribe', 'review', 'finish'];
 
   function stageFor(message) {
-    if (/judg/i.test(message)) return 'review';
+    if (/review/i.test(message)) return 'review';
     if (/validat|processing audio|splitting/i.test(message)) return 'prepare';
     if (/transcrib|candidate/i.test(message)) return 'transcribe';
     if (/merging|formatting|analyzing|finaliz|complete/i.test(message)) return 'finish';
@@ -1432,7 +1491,7 @@
     submitBtn.disabled = true;
 
     const data = new FormData(form);
-    ['use_judge_pipeline', 'agentic_mode', 'auto_format', 'remove_fillers', 'speech_review'].forEach((name) => {
+    ['use_judge_pipeline', 'auto_format', 'remove_fillers', 'speech_review'].forEach((name) => {
       const input = form.elements.namedItem(name);
       if (input && !input.disabled) data.set(name, input.checked ? 'true' : 'false');
     });
@@ -1835,7 +1894,7 @@
       ['Style', result.transcription_mode === 'smart' ? 'Cleaned up' : ''],
       ['Took', formatDuration(result.processing_time)],
       ['Words', segments.filter((segment) => segment.speaker !== GAP_SPEAKER).reduce((sum, segment) => sum + (segment.text || '').split(/\s+/).filter(Boolean).length, 0).toLocaleString()],
-      ['Reviewed', result.judge_used ? 'By a judge' : ''],
+      ['Reviewed', result.judge_used ? 'By a review agent' : ''],
       ['Quality', result.judge_used && result.quality && result.quality.overall_score ? `${Math.round(result.quality.overall_score)} of 100` : ''],
     ].filter(([, value]) => value);
     $('result-summary').replaceChildren(...rows.map(([label, value]) => {
@@ -2259,7 +2318,7 @@
     panes.json.textContent = JSON.stringify(result, null, 2);
     const toolLines = (result.judge_tool_usage || []).map((tool) => `${tool.name}: ${tool.count}`);
     panes.judge.textContent = [
-      ...((result.judge_notes || []).length ? result.judge_notes : ['No judge notes.']),
+      ...((result.judge_notes || []).length ? result.judge_notes : ['No review notes.']),
       ...(toolLines.length ? ['', 'Judge tools:', ...toolLines] : []),
     ].join('\n');
     panes.quality.textContent = JSON.stringify(result.quality, null, 2);
@@ -2405,7 +2464,8 @@
     const history = readHistory();
     if (history.some((item) => jobStatus(item) === 'expired')) {
       list.push({ group: 'Commands', label: 'Clear expired transcripts from the list', icon: 'x', run: () => {
-        writeHistory(history.filter((item) => jobStatus(item) !== 'expired'));
+        // Read again: jobs may have been added since the palette opened.
+        writeHistory(readHistory().filter((item) => jobStatus(item) !== 'expired'));
         renderHistory();
       } });
     }

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -85,8 +86,8 @@ func TestStitchChunksCutsAtSilenceBoundary(t *testing.T) {
 	}
 	got := joinUnits(StitchChunks([][]TimedUnit{chunk0, chunk1}, spans))
 	want := []string{"Speaker 1:first", "Speaker 1:part.", "Speaker 1:second", "Speaker 1:part."}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v (no overlap evidence: reuse the only known speaker)", got, want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("StitchChunks() = %q, want %q (no overlap evidence: reuse the only known speaker)", got, want)
 	}
 }
 
@@ -96,8 +97,8 @@ func TestStitchChunksDropsWordJitteringAcrossCut(t *testing.T) {
 	spans := []ChunkSpan{{EndMS: 12000, KeepUntilMS: 10000}, {StartMS: 8000, EndMS: 20000, KeepFromMS: 10000}}
 	got := joinUnits(StitchChunks([][]TimedUnit{chunk0, chunk1}, spans))
 	want := []string{"Speaker 1:alpha", "Speaker 1:beta", "Speaker 1:gamma"}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("StitchChunks() = %q, want %q", got, want)
 	}
 }
 
@@ -115,8 +116,8 @@ func TestStitchChunksKeepsTurnRunningPastPreviousChunk(t *testing.T) {
 	spans := []ChunkSpan{{EndMS: 60000, KeepUntilMS: 57500}, {StartMS: 55000, EndMS: 120000, KeepFromMS: 57500}}
 	got := joinUnits(StitchChunks([][]TimedUnit{chunk0, chunk1}, spans))
 	want := []string{"Speaker 1:Earlier.", "Speaker 1:This sentence is cut off by the chunk edge.", "Speaker 2:Next turn."}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("StitchChunks() = %q, want %q", got, want)
 	}
 }
 
@@ -176,7 +177,7 @@ func TestSegmentsFromUnitsGroupsOverlappingSpeechBySpeaker(t *testing.T) {
 		unit("Speaker 5", 694021, 694321, "Yeah,"),
 	})
 	want := []string{"Speaker 5: Or is the quantity fixed?", "Speaker 1: You mean the content?", "Speaker 5: Yeah,"}
-	if !reflect.DeepEqual(got, want) {
+	if !slices.Equal(got, want) {
 		t.Fatalf("segments = %q, want %q", got, want)
 	}
 }
@@ -184,14 +185,14 @@ func TestSegmentsFromUnitsGroupsOverlappingSpeechBySpeaker(t *testing.T) {
 func TestSegmentsFromUnitsKeepsTurnTakingAndBackchannels(t *testing.T) {
 	// Speakers who take turns without overlapping keep separate segments.
 	turns := append(append(words("A", 0, "so"), words("B", 600, "right")...), words("A", 1200, "anyway")...)
-	if got, want := segmentLines(t, turns), []string{"A: so", "B: right", "A: anyway"}; !reflect.DeepEqual(got, want) {
+	if got, want := segmentLines(t, turns), []string{"A: so", "B: right", "A: anyway"}; !slices.Equal(got, want) {
 		t.Fatalf("turns = %q, want %q", got, want)
 	}
 	// A backchannel spoken over a sentence no longer splits that sentence.
 	sentence := words("A", 0, "we fix the price on the spot every month")
 	backchannel := TimedUnit{Text: "Yeah.", Speaker: "B", StartMS: 1000, EndMS: 1200}
 	units := append(append(append([]TimedUnit(nil), sentence[:4]...), backchannel), sentence[4:]...)
-	if got, want := segmentLines(t, units), []string{"A: we fix the price on the spot every month", "B: Yeah."}; !reflect.DeepEqual(got, want) {
+	if got, want := segmentLines(t, units), []string{"A: we fix the price on the spot every month", "B: Yeah."}; !slices.Equal(got, want) {
 		t.Fatalf("backchannel = %q, want %q", got, want)
 	}
 }
@@ -219,7 +220,7 @@ func TestTranscribeSendsLanguageCodes(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(got, []any{"en-US", "nl-NL"}) {
-		t.Fatalf("language_codes = %#v", got)
+		t.Fatalf("language_codes = %#v, want [en-US nl-NL]", got)
 	}
 }
 
@@ -244,7 +245,7 @@ func TestMicrosoftSpeechForcesSingleLocaleOnly(t *testing.T) {
 			_ = json.Unmarshal([]byte(r.FormValue("definition")), &definition)
 			locales = definition["locales"]
 			body := `{"phrases":[{"offsetMilliseconds":0,"durationMilliseconds":500,"text":"Hoi.","speaker":0}]}`
-			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 		})}
 		if _, err := transcribeSpeechWAV(context.Background(), d, path, client); err != nil {
 			t.Fatal(err)
@@ -269,7 +270,7 @@ func TestSpeechRetriesTransientNetworkErrors(t *testing.T) {
 			return nil, io.ErrUnexpectedEOF
 		}
 		body := `{"turns":[{"startMs":0,"transcript":"Hello.","speaker":"A"}]}`
-		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+		return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 	segs, err := transcribeSpeechWAV(context.Background(), d, path, client)
 	if err != nil || attempts != 2 || len(segs) != 1 {
@@ -286,7 +287,7 @@ func TestStitchChunksKeepsPreviousTurnBeforeOrdinaryNextTurn(t *testing.T) {
 	spans := []ChunkSpan{{EndMS: 60000, KeepUntilMS: 57500}, {StartMS: 55000, EndMS: 120000, KeepFromMS: 57500}}
 	got := joinUnits(StitchChunks([][]TimedUnit{chunk0, chunk1}, spans))
 	want := []string{"Speaker 1:Just before the cut.", "Speaker 1:After the cut."}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %v, want %v", got, want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("StitchChunks() = %q, want %q", got, want)
 	}
 }

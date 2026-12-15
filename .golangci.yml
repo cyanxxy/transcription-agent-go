@@ -10,16 +10,19 @@ linters:
     - bodyclose
     - copyloopvar
     - errcheck
+    - errorlint
     - govet
     - ineffassign
     - misspell
     - nilerr
+    - perfsprint
     - prealloc
     - revive
     - staticcheck
     - unconvert
     - unparam
     - unused
+    - usestdlibvars
   settings:
     misspell:
       locale: US
@@ -30,18 +33,24 @@ linters:
         - name: error-strings
         - name: error-return
         - name: error-naming
+        - name: exported
+        - name: receiver-naming
+        - name: context-as-argument
+        - name: indent-error-flow
+        - name: redefines-builtin-id
         - name: unused-parameter
           disabled: true
   exclusions:
     generated: lax
     presets:
-      - comments
       - common-false-positives
       - legacy
       - std-error-handling
     rules:
       - linters:
           - errcheck
+          - errorlint
+          - perfsprint
           - prealloc
           - revive
           - unparam

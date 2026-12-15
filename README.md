@@ -23,7 +23,7 @@
 | **Word for word, or cleaned up** | Keep every word with speakers and timing, or get tidy text with fillers removed and lists, dates, and numbers formatted. |
 | **Long recordings** | Audio is split at pauses, transcribed in parallel, and stitched back into one transcript. |
 | **Export anywhere** | Word, Markdown, text, SRT, WebVTT, CSV, or JSON, with the speaker names you choose. |
-| **Your choice of model** | Gemini Transcribe 1 by default, Microsoft or Meta speech models, or a Gemini judge that compares and reviews transcripts. |
+| **Your choice of model** | Gemini Transcribe 1 by default, Microsoft or Meta speech models, or a Gemini model whose transcript a review agent checks against the audio. |
 | **Fast to use** | Search transcripts and commands with ⌘K (Ctrl+K); play, copy, and move between lines from the keyboard. Light and dark themes. |
 | **Built to run** | A web app (Transcription Studio) and a single-binary CLI. Jobs survive restarts. Linux, macOS, Windows, and Docker. |
 
@@ -89,17 +89,19 @@ Keys are stored on the server with owner-only permissions and never reach the br
 | `MAI-Transcribe-2.5` | Microsoft (preview); needs a Standard Speech resource in a [supported region](https://learn.microsoft.com/azure/ai-services/speech-service/regions). Limited to 100 hours of audio a day |
 | `muse-voice-transcribe-1.0` | Meta; speaker turns |
 
-**Compare and review.** For hard audio: several candidate transcripts per section, checked by a Gemini judge.
+**Review agent.** For hard audio: the model transcribes the recording, then a review agent checks the transcript. It can listen to parts of the audio again, ask another model for a second opinion on a section, correct lines, and flag what it could not resolve. It picks up [skills](.skills/) such as speaker labeling or multilingual audio when it needs them.
 
 | Model | Notes |
 |---|---|
-| `gemini-4-hydrogen` | The standard review pipeline |
-| `gemini-3.5-flash-lite` | The same review at lower cost |
+| `gemini-4-hydrogen` | The standard choice |
+| `gemini-3.5-flash-lite` | Lower cost |
 | `gemini-4-neon` | Deeper reasoning than Hydrogen; slower and more expensive, with no free tier |
+| `gemini-4-carbon` | The most capable and most expensive; no free tier |
 
-- A speech model can also be double-checked by the judge: **Double-check** in the web app, `--speech-review` in the CLI.
-- Any of the three review models can be the judge (`--judge-model`). Hydrogen and Neon take `low`, `medium`, `high`, or `xhigh` thinking; Flash-Lite takes `minimal` to `high`.
-- Retired names still work: `gemini-3.5-transcribe` selects Gemini Transcribe 1, `gemini-3.8-flash` selects Hydrogen, `gemini-4-argon` selects Neon, and `MAI-Transcribe-2` selects MAI-Transcribe-2.5.
+- A speech model can also be checked by the review agent: **Double-check** in the web app, `--speech-review` in the CLI.
+- Any of the four models can be the reviewer (`--judge-model`). Hydrogen and Neon take `low`, `medium`, `high`, or `xhigh` thinking; Carbon takes `low` to `high`; Flash-Lite takes `minimal` to `high`.
+- A reviewed run never throws away finished work. A section that fails becomes a marked gap, and if the agent runs out of budget its changes so far are kept and the transcript is marked for your review. Runs are limited to two hours (`--max-run-time`) and one million tokens (`--agent-max-tokens`).
+- Retired names still work: `gemini-3.5-transcribe` selects Gemini Transcribe 1, `gemini-3.8-flash` selects Hydrogen, and `MAI-Transcribe-2` selects MAI-Transcribe-2.5.
 
 ### Transcription style
 
@@ -110,7 +112,7 @@ Gemini Transcribe 1 has two modes: **Style** in the web app, `--mode` in the CLI
 | `verbatim` (default) | Every word, with speakers and word timing | All formats |
 | `smart` | Cleaned-up text: no fillers or false starts; lists, dates, and numbers formatted. No speakers or timing | `txt`, `md`, `docx`, `csv`, `json` |
 
-Smart mode cannot be combined with the judge.
+Smart mode cannot be combined with the review agent.
 
 ## CLI
 
@@ -149,6 +151,7 @@ curl -OJ "http://localhost:8080/api/jobs/<job_id>/export?format=srt"
 | Endpoint | |
 |---|---|
 | `POST /api/jobs` | Upload audio and start a job |
+| `GET /api/jobs` | List retained jobs, newest first (localhost only) |
 | `GET /api/jobs/{id}/stream` | Live progress (Server-Sent Events, resumable) |
 | `GET /api/jobs/{id}/export` | Download as `txt`, `md`, `docx`, `srt`, `vtt`, `csv`, or `json` |
 | `POST /api/jobs/{id}/cancel` · `/review` | Cancel, or accept/reject a flagged transcript |

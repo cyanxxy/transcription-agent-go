@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -85,9 +86,51 @@ func (m multipartRequest) writeTo(audioPath string, maxAudioBytes int64) (string
 	return filename, values, nil
 }
 
+// jobSummary is one entry of GET /api/jobs: enough for the web UI's history
+// list, without the request form, events, or transcript.
+type jobSummary struct {
+	JobID      string    `json:"job_id"`
+	Filename   string    `json:"filename"`
+	Model      string    `json:"model,omitempty"`
+	Status     jobStatus `json:"status"`
+	CreatedAt  time.Time `json:"created_at"`
+	FinishedAt time.Time `json:"finished_at,omitzero"`
+}
+
+// listJobsHTTP lists the jobs the server still holds, newest first, so the
+// web UI's history matches what is actually retained. A job ID is what grants
+// access to a transcript, so listing them is limited to this computer.
+func (s *server) listJobsHTTP(w http.ResponseWriter, r *http.Request) {
+	if !localSetupRequest(r) {
+		respondError(w, r, http.StatusForbidden, "jobs can be listed only from this computer (localhost)", nil)
+		return
+	}
+	jobs := make([]jobSummary, 0)
+	s.jobs.Range(func(_, value any) bool {
+		view := value.(*job).view()
+		jobs = append(jobs, jobSummary{
+			JobID:      view.ID,
+			Filename:   view.Request.Filename,
+			Model:      view.Request.Form["model_name"],
+			Status:     view.Status,
+			CreatedAt:  view.CreatedAt,
+			FinishedAt: view.FinishedAt,
+		})
+		return true
+	})
+	sort.Slice(jobs, func(i, j int) bool {
+		if !jobs[i].CreatedAt.Equal(jobs[j].CreatedAt) {
+			return jobs[i].CreatedAt.After(jobs[j].CreatedAt)
+		}
+		return jobs[i].JobID < jobs[j].JobID
+	})
+	w.Header().Set("Cache-Control", "no-store")
+	respondJSON(w, http.StatusOK, map[string]any{"jobs": jobs})
+}
+
 func (s *server) createJobHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
+		w.Header().Set("Allow", "GET, POST")
 		respondError(w, r, http.StatusMethodNotAllowed, "method not allowed", nil)
 		return
 	}
@@ -242,7 +285,7 @@ func validateJobOptions(apiKey string, opts []config.TranscriptionOption) error 
 	defer func() { _ = deps.Cleanup() }()
 	if deps.NeedsGeminiKey() && strings.TrimSpace(apiKey) == "" {
 		if config.IsExternalSpeechModel(deps.ModelName) {
-			return errors.New("the review pipeline uses a Gemini judge; add a Gemini API key")
+			return errors.New("reviewing a transcript uses a Gemini model; add a Gemini API key")
 		}
 		return errors.New("add a Gemini API key to use Gemini models")
 	}

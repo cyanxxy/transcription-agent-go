@@ -129,7 +129,7 @@ func CalculateOverallScore(deps config.QualityDeps, metrics QualityMetrics) floa
 func BuildQuality(deps config.QualityDeps, segs []models.TranscriptSegment, audioDurationSeconds float64, extraWarnings []string) models.TranscriptQuality {
 	if len(segs) == 0 {
 		return models.TranscriptQuality{
-			Issues:   []map[string]interface{}{{"type": "error", "message": "No segments transcribed"}},
+			Issues:   []map[string]any{{"type": "error", "message": "No segments transcribed"}},
 			Warnings: append([]string(nil), extraWarnings...),
 		}
 	}
@@ -137,11 +137,11 @@ func BuildQuality(deps config.QualityDeps, segs []models.TranscriptSegment, audi
 	score := CalculateOverallScore(deps, metrics)
 	warnings := append([]string(nil), metrics.Warnings...)
 	warnings = append(warnings, extraWarnings...)
-	issues := []map[string]interface{}{}
+	issues := []map[string]any{}
 	if gapCount := knownTranscriptGapCount(segs); gapCount > 0 {
 		message := fmt.Sprintf("Transcript contains %d explicitly untranscribed span(s)", gapCount)
 		warnings = append(warnings, message+".")
-		issues = append(issues, map[string]interface{}{
+		issues = append(issues, map[string]any{
 			"type": "error", "code": "incomplete_transcript", "message": message,
 		})
 		score = math.Min(score, maxKnownIncompleteScore)

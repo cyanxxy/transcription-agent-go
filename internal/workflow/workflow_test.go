@@ -11,7 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -118,7 +118,7 @@ func TestMinimumAudioTokenBudgetRejectsImpossibleRun(t *testing.T) {
 	}
 }
 
-func TestMinimumAudioTokenBudgetCountsOnlyGuaranteedAdaptiveCandidate(t *testing.T) {
+func TestMinimumAudioTokenBudgetCountsOnlyTheFirstTranscript(t *testing.T) {
 	deps, err := config.NewTranscriptionDeps(
 		"k",
 		config.WithModelName("gemini-4-hydrogen"),
@@ -133,12 +133,7 @@ func TestMinimumAudioTokenBudgetCountsOnlyGuaranteedAdaptiveCandidate(t *testing
 	chunkCount := audio.ChunkPlanCount(durationMS, deps.ChunkDurationMS, deps.ChunkOverlapMS)
 	specs := deps.ResolveCandidateSpecs()
 	if err := validateMinimumAudioTokenBudget(durationMS, chunkCount, deps, specs); err != nil {
-		t.Fatalf("adaptive run rejected even though its guaranteed primary fits: %v", err)
-	}
-
-	deps.AgenticMode = false
-	if err := validateMinimumAudioTokenBudget(durationMS, chunkCount, deps, specs); err == nil {
-		t.Fatal("fixed dual-candidate run was accepted although both guaranteed candidates exceed the budget")
+		t.Fatalf("reviewed run rejected even though its first transcript fits: %v", err)
 	}
 }
 
@@ -227,169 +222,6 @@ func TestChunkMetadataFromChunks(t *testing.T) {
 	}
 	if got[1].OverlapSeconds != 5 || got[1].BoundaryConfidence != 0.5 {
 		t.Fatalf("second chunk metadata wrong: %#v", got[1])
-	}
-}
-
-func TestMergeJudgeToolUsage(t *testing.T) {
-	got := mergeJudgeToolUsage([]models.JudgeToolUsage{
-		{Name: "quality_metrics", Count: 1},
-		{Name: "candidate_diff", Count: 2},
-	}, []models.JudgeToolUsage{
-		{Name: "quality_metrics", Count: 3},
-	})
-	if len(got) != 2 {
-		t.Fatalf("expected 2 usage records, got %#v", got)
-	}
-	if got[0].Name != "quality_metrics" || got[0].Count != 4 {
-		t.Fatalf("quality usage not merged first: %#v", got)
-	}
-	if got[1].Name != "candidate_diff" || got[1].Count != 2 {
-		t.Fatalf("candidate diff usage wrong: %#v", got)
-	}
-}
-
-func TestBuildSpanRunsReturnsErrorForMismatchedInputs(t *testing.T) {
-	if _, err := buildSpanRuns([]judgeChunkResult{{}}, nil); err == nil {
-		t.Fatal("buildSpanRuns accepted judge results without matching audio spans")
-	}
-}
-
-func TestRunUnitWithJudgeRejectsOutOfSpanOutput(t *testing.T) {
-	mux := http.NewServeMux()
-	srv := httptest.NewUnstartedServer(mux)
-	srv.Start()
-	defer srv.Close()
-
-	mux.HandleFunc("/upload/v1beta/files", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("X-Goog-Upload-URL", srv.URL+"/upload-finish")
-		w.WriteHeader(http.StatusOK)
-	})
-	mux.HandleFunc("/upload-finish", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"file": map[string]any{
-			"name": "files/chunk", "uri": "https://example.test/chunk", "state": "ACTIVE", "mimeType": "audio/wav",
-		}})
-	})
-	mux.HandleFunc("/v1beta/files/chunk", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"name": "files/chunk", "uri": "https://example.test/chunk", "state": "ACTIVE", "mimeType": "audio/wav",
-		})
-	})
-	mux.HandleFunc("/v1beta/interactions", func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		text := `{"segments":[{"timestamp":"[00:20:00]","speaker":"S","text":"invented boundary"}],"selected_candidate_ids":["gemini_4_hydrogen"],"processing_notes":["judge output"]}`
-		if interactionInputHasType(body, "audio") {
-			text = `{"segments":[{"timestamp":"[00:00:00]","speaker":"S","text":"candidate evidence"}]}`
-		}
-		_ = json.NewEncoder(w).Encode(gemini.Interaction{
-			ID: "interaction", Status: "completed", Steps: []gemini.InteractionStep{{
-				Type: "model_output", Content: []gemini.InteractionContent{{Type: "text", Text: text}},
-			}},
-		})
-	})
-
-	audioPath := filepath.Join(t.TempDir(), "chunk.wav")
-	if err := os.WriteFile(audioPath, []byte("audio"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	wfl, err := New("key",
-		config.WithModelName("gemini-4-hydrogen"), config.WithCandidateStrategy("single_gemini"),
-		config.WithAgenticMode(false),
-		config.WithTempDir(t.TempDir()),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	wfl.WithClient(gemini.NewClient("key").WithEndpoint(srv.URL))
-	result, err := wfl.runUnitWithJudge(
-		context.Background(), wfl.Deps.Transcription, audioPath,
-		&agents.ChunkInfo{Index: 0, StartMS: 60000, EndMS: 70000, DurationMS: 10000},
-		"", "", nil, "chunk 1 of 2", 10,
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.decisionMethod != "fallback_out_of_span_judge_output" {
-		t.Fatalf("decision method = %q, want span-validation fallback", result.decisionMethod)
-	}
-	if len(result.finalSegments) != 1 || result.finalSegments[0].Timestamp != "[00:01:00]" || result.finalSegments[0].Text != "candidate evidence" {
-		t.Fatalf("out-of-span judge output was accepted: %#v", result.finalSegments)
-	}
-	if len(result.selectedCandidateIDs) != 1 || result.selectedCandidateIDs[0] != "gemini_4_hydrogen" {
-		t.Fatalf("fallback provenance is wrong: %#v", result.selectedCandidateIDs)
-	}
-	if !strings.Contains(strings.Join(result.judgeNotes, " "), "rejected by span validation") {
-		t.Fatalf("span rejection was not recorded: %#v", result.judgeNotes)
-	}
-}
-
-func TestDualGeminiCandidatesShareOneFilesUpload(t *testing.T) {
-	var uploads, generations, deletes atomic.Int32
-	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
-	defer srv.Close()
-	mux.HandleFunc("/upload/v1beta/files", func(w http.ResponseWriter, _ *http.Request) {
-		uploads.Add(1)
-		w.Header().Set("X-Goog-Upload-URL", srv.URL+"/upload-finish")
-		w.WriteHeader(http.StatusOK)
-	})
-	mux.HandleFunc("/upload-finish", func(w http.ResponseWriter, _ *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"file": map[string]any{
-			"name": "files/shared", "uri": "https://example.test/shared", "state": "ACTIVE", "mimeType": "audio/wav",
-		}})
-	})
-	mux.HandleFunc("/v1beta/files/shared", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodDelete {
-			deletes.Add(1)
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"name": "files/shared", "uri": "https://example.test/shared", "state": "ACTIVE", "mimeType": "audio/wav",
-		})
-	})
-	mux.HandleFunc("/v1beta/interactions", func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Fatal(err)
-		}
-		if !interactionInputHasType(body, "audio") || body["store"] != false || body["response_format"] == nil {
-			t.Errorf("unexpected audio interaction: %#v", body)
-		}
-		generations.Add(1)
-		_ = json.NewEncoder(w).Encode(gemini.Interaction{ID: "candidate", Status: "completed", Steps: []gemini.InteractionStep{{
-			Type: "model_output", Content: []gemini.InteractionContent{{Type: "text", Text: `{"segments":[{"timestamp":"[00:00:00]","speaker":"S","text":"hello"}]}`}},
-		}}})
-	})
-
-	mux.HandleFunc("/v1/interactions", func(w http.ResponseWriter, r *http.Request) {
-		r.URL.Path = "/v1beta/interactions"
-		mux.ServeHTTP(w, r)
-	})
-
-	audioPath := filepath.Join(t.TempDir(), "audio.wav")
-	if err := os.WriteFile(audioPath, []byte("wav"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	wfl, err := New("key", config.WithModelName("gemini-4-hydrogen"), config.WithCandidateStrategy("dual_gemini"), config.WithAgenticMode(false), config.WithTempDir(t.TempDir()))
-	if err != nil {
-		t.Fatal(err)
-	}
-	wfl.WithClient(gemini.NewClient("key").WithEndpoint(srv.URL))
-	candidates, err := wfl.generateCandidates(context.Background(), wfl.Deps.Transcription, audioPath, nil, "", "", nil, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(candidates) != 2 || uploads.Load() != 1 || generations.Load() != 2 || deletes.Load() != 1 {
-		t.Fatalf("candidates=%d uploads=%d generations=%d deletes=%d", len(candidates), uploads.Load(), generations.Load(), deletes.Load())
 	}
 }
 
@@ -511,7 +343,7 @@ func TestTranscribeEndToEndDirectPipeline(t *testing.T) {
 			c := gemini.NewClient("k").WithEndpoint(srv.URL)
 			wfl, err := workflowNewForTest(t,
 				config.WithCandidateStrategy("dual_gemini"),
-				config.WithUseJudgePipeline(true), config.WithAgenticMode(true), config.WithUseSkillRouter(true),
+				config.WithUseJudgePipeline(true), config.WithUseSkillRouter(true),
 				config.WithChunkConcurrency(3), config.WithChunkDurationMS(10000),
 				config.WithTempDir(t.TempDir()),
 				config.WithTranscriptionMode(map[bool]string{true: "smart", false: "verbatim"}[tc.smart]),
@@ -581,7 +413,7 @@ func TestTranscribeEndToEndDirectPipeline(t *testing.T) {
 			if extraRequests.Load() != 0 || int(transcribeRequests.Load()) != res.Metadata.ChunkCount {
 				t.Fatalf("extra=%d transcription=%d", extraRequests.Load(), transcribeRequests.Load())
 			}
-			if res.AgentRun.Plan.Mode != "direct" || res.AgentRun.Budget.MaxJudgeCalls != 0 || res.AgentRun.Budget.MaxToolCalls != 0 || res.AgentRun.Budget.MaxGlobalReviews != 0 {
+			if res.AgentRun.Plan.Mode != "direct" || res.AgentRun.Budget.MaxAgentTurns != 0 || res.AgentRun.Budget.MaxToolCalls != 0 || res.AgentRun.Budget.MaxListens != 0 {
 				t.Fatalf("unexpected direct plan: %#v", res.AgentRun)
 			}
 
@@ -761,7 +593,7 @@ func TestExternalSpeechDirectWorkflow(t *testing.T) {
 						t.Errorf("unexpected provider traffic: %s", r.URL.Host)
 						return nil, fmt.Errorf("unexpected traffic")
 					}
-					return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data))}, nil
+					return &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(data))}, nil
 				})}
 				w, err := workflowNewForTest(t, config.WithModelName(model), config.WithChunkDurationMS(10000), config.WithChunkOverlapMS(0), config.WithChunkStrategy("fixed"), config.WithTempDir(tmp), func(d *config.TranscriptionDeps) {
 					d.MetaAPIKey = "test"
@@ -923,8 +755,8 @@ func TestMicrosoftChunkedWorkflowKeepsEveryWordOnce(t *testing.T) {
 	for _, w := range script {
 		want = append(want, fmt.Sprintf("Speaker %d %s", w.speaker+1, w.text))
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("got %d words, want %d\n%v", len(got), len(want), got)
+	if !slices.Equal(got, want) {
+		t.Fatalf("transcript has %d words, want %d\ngot  %q\nwant %q", len(got), len(want), got, want)
 	}
 }
 

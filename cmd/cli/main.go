@@ -69,7 +69,6 @@ type cliOptions struct {
 	useJudge         bool
 	speechReview     bool
 	mode             string
-	agenticMode      bool
 	autoFormat       bool
 	removeFillers    bool
 	chunkStrategy    string
@@ -92,7 +91,6 @@ func transcriptionOptions(o cliOptions) []config.TranscriptionOption {
 		config.WithUseJudgePipeline(o.useJudge),
 		config.WithSpeechReview(o.speechReview),
 		config.WithTranscriptionMode(o.mode),
-		config.WithAgenticMode(o.agenticMode),
 		config.WithAutoFormat(o.autoFormat),
 		config.WithRemoveFillers(o.removeFillers),
 		config.WithChunkStrategy(o.chunkStrategy),
@@ -213,11 +211,11 @@ func parseArgs(args []string, stderr io.Writer) (*cliParams, error) {
 	fs.BoolVar(&p.timestamps, "timestamps", true, "Include timestamps in txt, md, and docx output")
 	fs.StringVar(&p.model, "model", config.DefaultTranscriptionModel, "Transcription model (Gemini, Muse Voice Transcribe, or MAI-Transcribe-2.5)")
 	fs.StringVar(&p.mode, "mode", config.TranscriptionModeVerbatim, "Gemini Transcribe mode: verbatim (literal words, speakers, word timing) or smart (cleaned, formatted text without speakers or timing)")
-	fs.StringVar(&p.judgeModel, "judge-model", config.DefaultJudgeModel, "Judge Gemini model")
-	fs.StringVar(&p.strategy, "strategy", "dual_gemini", "Candidate strategy")
+	fs.StringVar(&p.judgeModel, "judge-model", config.DefaultJudgeModel, "Gemini model that reviews the transcript")
+	fs.StringVar(&p.strategy, "strategy", "dual_gemini", "Which models the review agent may ask for a second opinion")
 	fs.StringVar(&p.serviceTier, "service-tier", "", "Gemini service tier: standard, flex, priority")
 	fs.StringVar(&p.thinking, "thinking", "high", "Transcription thinking level")
-	fs.StringVar(&p.judgeThinking, "judge-thinking", "high", "Judge thinking level")
+	fs.StringVar(&p.judgeThinking, "judge-thinking", "high", "Review model thinking level")
 	fs.StringVar(&p.topic, "topic", "", "Optional topic")
 	fs.StringVar(&p.speakers, "speakers", "", "Optional speakers (comma-separated)")
 	fs.StringVar(&p.terms, "terms", "", "Optional technical terms (comma-separated)")
@@ -226,19 +224,18 @@ func parseArgs(args []string, stderr io.Writer) (*cliParams, error) {
 	fs.StringVar(&languageCodes, "language-codes", "", "Optional comma-separated BCP-47 language codes, e.g. en-US,nl-NL (sent to Gemini Transcribe; a single code forces the MAI-Transcribe language)")
 	fs.StringVar(&p.customInstructions, "instructions", "", "Optional custom instructions")
 	fs.StringVar(&p.expectedFormat, "expected-format", "", "Optional expected format: meeting, interview, lecture, podcast, legal, medical, technical")
-	fs.BoolVar(&p.useJudge, "judge", true, "Enable judge pipeline")
-	fs.BoolVar(&p.speechReview, "speech-review", false, "Send a speech model's transcript through the review pipeline (judge, extra candidates, global review); needs a Gemini key")
-	fs.BoolVar(&p.agenticMode, "agentic", true, "Enable adaptive evidence planning and global review routing")
+	fs.BoolVar(&p.useJudge, "judge", true, "Have a review agent check the transcript of a general-purpose Gemini model")
+	fs.BoolVar(&p.speechReview, "speech-review", false, "Have the review agent check a speech model's transcript; needs a Gemini key")
 	fs.BoolVar(&p.autoFormat, "auto-format", true, "Enable auto-formatting")
 	fs.BoolVar(&p.removeFillers, "remove-fillers", false, "Remove filler words")
 	fs.StringVar(&p.parakeet, "parakeet-cmd", os.Getenv("TRANSCRIBER_PARAKEET_CMD"), "Optional Parakeet sidecar command")
 	fs.StringVar(&p.chunkStrategy, "chunk-strategy", "adaptive", "Chunk planner: adaptive or fixed")
 	fs.IntVar(&p.chunkDuration, "chunk-duration-ms", 0, "Chunk duration (ms); 0 uses the model default")
 	fs.IntVar(&p.chunkOverlap, "chunk-overlap-ms", 5000, "Chunk overlap (ms)")
-	fs.IntVar(&p.chunkConcurrency, "chunk-concurrency", 3, "Maximum chunk transcription/judge workers")
+	fs.IntVar(&p.chunkConcurrency, "chunk-concurrency", 3, "Maximum sections transcribed at the same time")
 	fs.IntVar(&p.maxFileSizeMB, "max-file-size-mb", 200, "Maximum input audio size in MiB")
 	fs.IntVar(&p.agentMaxTokens, "agent-max-tokens", 1_000_000, "Maximum total model tokens per run")
-	fs.DurationVar(&p.maxRunTime, "max-run-time", 30*time.Minute, "Maximum wall-clock time per run")
+	fs.DurationVar(&p.maxRunTime, "max-run-time", 2*time.Hour, "Maximum wall-clock time per run")
 	fs.StringVar(&p.skillsDir, "skills-dir", envDefault("SKILLS_DIR", ".skills"), "Directory of skill packs (SKILL.md folders)")
 	fs.BoolVar(&p.skillRouter, "skill-router", false, "Let the model auto-select a format skill when no expected-format is given")
 	fs.BoolVar(&p.showVersion, "version", false, "Print version and exit")
@@ -317,7 +314,7 @@ func checkOutputWritable(path string) error {
 	}
 	probe, err := os.CreateTemp(dir, ".transcriber-*")
 	if err != nil {
-		return fmt.Errorf("cannot write to directory %s", dir)
+		return fmt.Errorf("directory %s is not writable", dir)
 	}
 	// Close before removing: Windows cannot remove an open file.
 	_ = probe.Close()
@@ -399,7 +396,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	if strings.TrimSpace(p.apiKey) == "" && needsGemini {
-		return fmt.Errorf("missing Gemini API key (run 'transcriber-cli auth set gemini', pass -api-key, or set GEMINI_API_KEY)")
+		return errors.New("missing Gemini API key (run 'transcriber-cli auth set gemini', pass -api-key, or set GEMINI_API_KEY)")
 	}
 
 	// Logging defaults to text in the CLI so output is friendly. Set

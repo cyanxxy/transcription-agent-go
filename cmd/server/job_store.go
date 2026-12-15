@@ -271,7 +271,7 @@ func readBoundedJournalLine(reader *bufio.Reader, limit int) ([]byte, error) {
 	for {
 		fragment, err := reader.ReadSlice('\n')
 		if len(line)+len(fragment) > limit {
-			return nil, fmt.Errorf("event exceeds maximum persisted size")
+			return nil, errors.New("event exceeds maximum persisted size")
 		}
 		line = append(line, fragment...)
 		if errors.Is(err, bufio.ErrBufferFull) {

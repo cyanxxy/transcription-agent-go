@@ -1071,7 +1071,58 @@ func TestValidateJobOptionsRequiresGeminiKeyForSpeechReview(t *testing.T) {
 		t.Fatalf("direct Meta run should not need a Gemini key: %v", err)
 	}
 	err := validateJobOptions("", []config.TranscriptionOption{meta, config.WithSpeechReview(true)})
-	if err == nil || !strings.Contains(err.Error(), "Gemini judge") {
+	if err == nil || !strings.Contains(err.Error(), "uses a Gemini model") {
 		t.Fatalf("err = %v, want the review pipeline to require a Gemini key", err)
+	}
+}
+
+func TestListJobsReturnsRetainedJobsNewestFirst(t *testing.T) {
+	s := newTestServer("k", 1)
+	base := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
+	older := &job{id: "older", status: jobSucceeded, createdAt: base, finishedAt: base.Add(time.Minute),
+		request: jobRequest{Filename: "first.m4a", Form: map[string]string{"model_name": "gemini-4-neon"}}}
+	newer := &job{id: "newer", status: jobRunning, createdAt: base.Add(time.Hour),
+		request: jobRequest{Filename: "second.wav"}}
+	s.jobs.Store(older.id, older)
+	s.jobs.Store(newer.id, newer)
+
+	req := httptest.NewRequest(http.MethodGet, "http://localhost/api/jobs", nil)
+	req.RemoteAddr = "127.0.0.1:1234"
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var body struct {
+		Jobs []map[string]any `json:"jobs"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Jobs) != 2 || body.Jobs[0]["job_id"] != "newer" || body.Jobs[1]["job_id"] != "older" {
+		t.Fatalf("unexpected order: %v", body.Jobs)
+	}
+	if body.Jobs[1]["filename"] != "first.m4a" || body.Jobs[1]["model"] != "gemini-4-neon" || body.Jobs[1]["finished_at"] == nil {
+		t.Fatalf("missing finished job fields: %v", body.Jobs[1])
+	}
+	if _, ok := body.Jobs[0]["finished_at"]; ok {
+		t.Fatalf("running job reported finished_at: %v", body.Jobs[0])
+	}
+	for _, key := range []string{"form", "events", "audio_file"} {
+		if _, ok := body.Jobs[1][key]; ok {
+			t.Fatalf("summary leaks %q: %v", key, body.Jobs[1])
+		}
+	}
+}
+
+func TestListJobsRejectsRemoteClients(t *testing.T) {
+	s := newTestServer("k", 1)
+	s.jobs.Store("secret", &job{id: "secret", status: jobSucceeded})
+	req := httptest.NewRequest(http.MethodGet, "http://192.0.2.1/api/jobs", nil)
+	req.RemoteAddr = "192.0.2.10:1234"
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden || strings.Contains(rec.Body.String(), "secret") {
+		t.Fatalf("remote list: status=%d body=%s", rec.Code, rec.Body.String())
 	}
 }

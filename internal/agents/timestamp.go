@@ -142,8 +142,8 @@ type ParakeetSidecar struct {
 // ErrParakeetUnavailable is returned when no sidecar is configured.
 var ErrParakeetUnavailable = errors.New("parakeet sidecar not configured")
 
-// FromDeps builds a sidecar from deps + the TRANSCRIBER_PARAKEET_CMD env var.
-// Returns nil + ErrParakeetUnavailable if no sidecar is configured.
+// ParakeetFromDeps builds a sidecar that runs command with the settings in
+// deps. It returns ErrParakeetUnavailable when command is empty.
 func ParakeetFromDeps(deps *config.TranscriptionDeps, command string) (*ParakeetSidecar, error) {
 	if strings.TrimSpace(command) == "" {
 		return nil, ErrParakeetUnavailable
@@ -277,7 +277,8 @@ func (p *ParakeetSidecar) invoke(ctx context.Context, payload map[string]any) (*
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
 		}
-		if ee, ok := err.(*exec.ExitError); ok {
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
 			return nil, fmt.Errorf("parakeet sidecar exited %d: %s", ee.ExitCode(), strings.TrimSpace(stderr.String()))
 		}
 		return nil, fmt.Errorf("parakeet sidecar: %w", err)

@@ -225,8 +225,8 @@ func TestDefaultsUseCurrentGeminiModels(t *testing.T) {
 	if len(specs) != 1 || specs[0].ModelName != DefaultTranscriptionModel {
 		t.Fatalf("unexpected default evidence plan: %#v", specs)
 	}
-	if deps.AgentMaxWallTimeSeconds != 1800 {
-		t.Fatalf("default max wall time = %d, want 1800", deps.AgentMaxWallTimeSeconds)
+	if deps.AgentMaxWallTimeSeconds != 7200 {
+		t.Fatalf("default max wall time = %d, want 7200", deps.AgentMaxWallTimeSeconds)
 	}
 }
 
@@ -499,8 +499,9 @@ func TestRejectsUnsafeResourceBounds(t *testing.T) {
 		WithMaxFileSizeMB(0), WithMaxFileSizeMB(2049),
 		WithChunkDurationMS(9999), WithChunkDurationMS(3600001),
 		WithChunkConcurrency(17),
-		WithAgentBudgets(0, 1, 1, 1), WithAgentBudgets(1, 17, 1, 1),
-		WithAgentEscalationScore(101),
+		WithAgentBudgets(0, 24, 12), WithAgentBudgets(9, 24, 12),
+		WithAgentBudgets(3, 0, 12), WithAgentBudgets(3, 101, 12),
+		WithAgentBudgets(3, 24, -1), WithAgentBudgets(3, 24, 101),
 		WithAgentMaxTokens(9999),
 		WithAgentMaxWallTimeSeconds(59), WithAgentMaxWallTimeSeconds(86401),
 	}
@@ -531,12 +532,12 @@ func TestCleanupPreservesCallerOwnedTempRoot(t *testing.T) {
 }
 
 func TestTranscribeDisablesGenerativePipelineFlags(t *testing.T) {
-	deps, err := NewTranscriptionDeps("test", WithUseJudgePipeline(true), WithAgenticMode(true), WithUseSkillRouter(true), WithUseSkills(true), WithAgentGlobalReview(true), WithCandidateStrategy("dual_gemini"))
+	deps, err := NewTranscriptionDeps("test", WithUseJudgePipeline(true), WithUseSkillRouter(true), WithUseSkills(true), WithCandidateStrategy("dual_gemini"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer deps.Cleanup()
-	if deps.UseJudgePipeline || deps.AgenticMode || deps.UseSkillRouter || deps.UseSkills || deps.AgentGlobalReview || deps.PreserveContext || deps.AutoFormat {
+	if deps.UseJudgePipeline || deps.UseSkillRouter || deps.UseSkills || deps.PreserveContext || deps.AutoFormat {
 		t.Fatalf("unexpected generative settings: %#v", deps)
 	}
 	if deps.CandidateStrategy != "single_gemini" {
@@ -551,7 +552,7 @@ func TestExternalSpeechCapabilities(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer d.Cleanup()
-		if d.UseJudgePipeline || d.AgenticMode || d.UseSkills || d.UseSkillRouter || d.AgentGlobalReview || d.CandidateStrategy != "single_speech" {
+		if d.UseJudgePipeline || d.UseSkills || d.UseSkillRouter || d.CandidateStrategy != "single_speech" {
 			t.Fatalf("speech model enabled agents: %+v", d)
 		}
 		specs := d.ResolveCandidateSpecs()
@@ -644,9 +645,17 @@ func TestTranscriptionModeDefaults(t *testing.T) {
 	}
 }
 
+func TestArgonIsNoLongerAccepted(t *testing.T) {
+	deps, err := NewTranscriptionDeps("test", WithModelName("gemini-4-argon"))
+	if err == nil {
+		deps.Cleanup()
+		t.Fatal("gemini-4-argon was accepted")
+	}
+}
+
 func TestReplacedModelNamesStillWork(t *testing.T) {
 	for old, want := range map[string]string{
-		"gemini-4-argon":   "gemini-4-neon",
+		"gemini-3.8-flash": "gemini-4-hydrogen",
 		"MAI-Transcribe-2": MicrosoftTranscriptionModel,
 	} {
 		deps, err := NewTranscriptionDeps("test", WithModelName(old))

@@ -19,6 +19,7 @@ import (
 // Format identifies an export format by its file extension.
 type Format string
 
+// The export formats.
 const (
 	TXT      Format = "txt"
 	Markdown Format = "md"
@@ -108,7 +109,7 @@ func NeedsTiming(format Format) bool {
 // ErrNoTiming.
 func Render(result *models.TranscriptResult, format Format, opts Options) ([]byte, error) {
 	if result == nil {
-		return nil, fmt.Errorf("no transcript to export")
+		return nil, errors.New("no transcript to export")
 	}
 	if result.PlainText() && NeedsTiming(format) {
 		return nil, ErrNoTiming

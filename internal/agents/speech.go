@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"mime/multipart"
@@ -29,15 +30,15 @@ func ValidateSpeechCredentials(d *config.TranscriptionDeps) error {
 	switch d.ModelName {
 	case config.MetaTranscriptionModel:
 		if strings.TrimSpace(d.MetaAPIKey) == "" {
-			return fmt.Errorf("meta Muse Voice Transcribe requires META_API_KEY")
+			return errors.New("meta Muse Voice Transcribe requires META_API_KEY")
 		}
 	case config.MicrosoftTranscriptionModel:
 		if strings.TrimSpace(d.AzureSpeechKey) == "" {
-			return fmt.Errorf("microsoft MAI-Transcribe requires AZURE_SPEECH_KEY")
+			return errors.New("microsoft MAI-Transcribe requires AZURE_SPEECH_KEY")
 		}
 		u, err := url.Parse(d.AzureSpeechEndpoint)
 		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
-			return fmt.Errorf("AZURE_SPEECH_ENDPOINT must be your HTTPS Speech resource origin, e.g. https://your-resource.cognitiveservices.azure.com")
+			return errors.New("AZURE_SPEECH_ENDPOINT must be your HTTPS Speech resource origin, e.g. https://your-resource.cognitiveservices.azure.com")
 		}
 	}
 	return nil
@@ -196,7 +197,7 @@ func transcribeSpeechUnits(ctx context.Context, d *config.TranscriptionDeps, pat
 				}
 				continue
 			}
-			return nil, fmt.Errorf("%s request failed: %w", d.ModelName, err)
+			return nil, fmt.Errorf("%s request: %w", d.ModelName, err)
 		}
 		data, readErr := io.ReadAll(io.LimitReader(res.Body, (16<<20)+1))
 		res.Body.Close()
@@ -204,13 +205,13 @@ func transcribeSpeechUnits(ctx context.Context, d *config.TranscriptionDeps, pat
 			return nil, fmt.Errorf("read speech response: %w", readErr)
 		}
 		if len(data) > 16<<20 {
-			return nil, fmt.Errorf("speech response exceeds 16 MiB")
+			return nil, errors.New("speech response exceeds 16 MiB")
 		}
 		if res.StatusCode >= 200 && res.StatusCode < 300 {
 			return parseSpeechUnits(d.ModelName, data)
 		}
 		// A 408 can take minutes to arrive, so it is retried only once.
-		if (attempt < 2 && (res.StatusCode == 429 || res.StatusCode >= 500)) || (attempt < 1 && res.StatusCode == 408) {
+		if (attempt < 2 && (res.StatusCode == http.StatusTooManyRequests || res.StatusCode >= http.StatusInternalServerError)) || (attempt < 1 && res.StatusCode == http.StatusRequestTimeout) {
 			delay := time.Duration(1<<attempt) * time.Second
 			if sec, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil && sec > 0 {
 				delay = time.Duration(min(sec, 120)) * time.Second
@@ -224,30 +225,30 @@ func transcribeSpeechUnits(ctx context.Context, d *config.TranscriptionDeps, pat
 		// to status plus actionable guidance rather than persisting their raw body.
 		hint := "provider rejected transcription"
 		switch res.StatusCode {
-		case 401, 403:
+		case http.StatusUnauthorized, http.StatusForbidden:
 			hint = "check provider key and model access"
-		case 429:
+		case http.StatusTooManyRequests:
 			hint = "provider rate limit; retry later"
-		case 413:
+		case http.StatusRequestEntityTooLarge:
 			hint = "reduce chunk duration"
-		case 400:
+		case http.StatusBadRequest:
 			hint = "check audio limits and provider resource/model configuration"
 		}
 		if d.ModelName == config.MicrosoftTranscriptionModel {
 			switch {
-			case res.StatusCode == 408 || bytes.Contains(data, []byte("diarization_unavailable")):
+			case res.StatusCode == http.StatusRequestTimeout || bytes.Contains(data, []byte("diarization_unavailable")):
 				hint = "Microsoft's speaker labeling is unavailable or timed out; retry later, use shorter chunks, or choose another model"
-			case res.StatusCode == 400:
+			case res.StatusCode == http.StatusBadRequest:
 				hint = "check that the Speech resource is in a region that supports MAI-Transcribe (" + microsoftRegions + ")"
-			case res.StatusCode == 403:
+			case res.StatusCode == http.StatusForbidden:
 				hint = "check the key, and that the Speech resource uses the Standard (S0) tier"
-			case res.StatusCode == 404:
+			case res.StatusCode == http.StatusNotFound:
 				hint = "check the Azure Speech endpoint"
 			}
 		}
 		return nil, fmt.Errorf("%s HTTP %d: %s", d.ModelName, res.StatusCode, hint)
 	}
-	return nil, fmt.Errorf("speech retries exhausted")
+	return nil, errors.New("speech retries exhausted")
 }
 
 // parseSpeechUnits returns provider turns or words sorted by start time, with
@@ -304,7 +305,7 @@ func parseSpeechUnits(model string, data []byte) ([]TimedUnit, error) {
 	units := make([]TimedUnit, 0, len(turns))
 	for _, t := range turns {
 		if t.Start == nil || *t.Start < 0 {
-			return nil, fmt.Errorf("speech response has a missing or negative timestamp")
+			return nil, errors.New("speech response has a missing or negative timestamp")
 		}
 		if strings.TrimSpace(t.Text) == "" {
 			continue

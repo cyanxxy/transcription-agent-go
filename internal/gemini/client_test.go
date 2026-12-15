@@ -702,3 +702,67 @@ func TestNetworkErrorsAreRecognizedOnEveryPlatform(t *testing.T) {
 		t.Error("a reset connection may have consumed tokens")
 	}
 }
+
+func TestCreateInteractionContinuesAnAnswerThatOutgrewOneRequest(t *testing.T) {
+	for _, stored := range []bool{false, true} {
+		var bodies []map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			bodies = append(bodies, body)
+			w.Header().Set("Content-Type", "application/json")
+			switch len(bodies) {
+			case 1:
+				_, _ = w.Write([]byte(`{"id":"hop1","status":"requires_continuation","continuation_token":"dG9rMQ==","steps":[{"type":"model_output","content":[{"type":"text","text":"first "}]}],"usage":{"total_tokens":10,"total_output_tokens":4}}`))
+			case 2:
+				_, _ = w.Write([]byte(`{"id":"hop2","status":"requires_continuation","continuation_token":"dG9rMg==","steps":[{"type":"model_output","content":[{"type":"text","text":"second "}]}],"usage":{"total_tokens":10,"total_output_tokens":4}}`))
+			default:
+				_, _ = w.Write([]byte(`{"id":"hop3","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"third"}]}],"usage":{"total_tokens":10,"total_output_tokens":4}}`))
+			}
+		}))
+		store := stored
+		got, err := NewClient("key").WithEndpoint(srv.URL).CreateInteraction(context.Background(), &InteractionRequest{
+			Model: "gemini-4-carbon", Input: "write a lot", Store: &store,
+		})
+		srv.Close()
+		if err != nil {
+			t.Fatalf("stored=%v: %v", stored, err)
+		}
+		if got.Text() != "first second third" || got.Status != "completed" || got.Usage.TotalTokens != 30 || got.Usage.TotalOutputTokens != 12 {
+			t.Fatalf("stored=%v: text=%q status=%s usage=%#v", stored, got.Text(), got.Status, got.Usage)
+		}
+		if len(bodies) != 3 || bodies[0]["continuation_token"] != nil || bodies[1]["continuation_token"] != "dG9rMQ==" || bodies[2]["continuation_token"] != "dG9rMg==" {
+			t.Fatalf("stored=%v: tokens sent = %v, %v, %v", stored, bodies[0]["continuation_token"], bodies[1]["continuation_token"], bodies[2]["continuation_token"])
+		}
+		// A stored interaction continues from its ID; a stateless one resends its input.
+		wantPrevious := any(nil)
+		if stored {
+			wantPrevious = "hop2"
+		}
+		if bodies[2]["previous_interaction_id"] != wantPrevious || bodies[2]["input"] != "write a lot" {
+			t.Fatalf("stored=%v: previous=%v input=%v", stored, bodies[2]["previous_interaction_id"], bodies[2]["input"])
+		}
+	}
+}
+
+func TestCreateInteractionStopsContinuingWithoutAToken(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"hop","status":"requires_continuation","steps":[]}`))
+	}))
+	defer srv.Close()
+	store := false
+	if _, err := NewClient("key").WithEndpoint(srv.URL).CreateInteraction(context.Background(), &InteractionRequest{Model: "gemini-4-carbon", Input: "x", Store: &store}); err == nil || !strings.Contains(err.Error(), "no continuation token") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestAudioRangeUsesDurationStrings(t *testing.T) {
+	got := AudioRange(60, 150.5)
+	if got.Type != "static" || got.StartOffset != "60s" || got.EndOffset != "150.5s" {
+		t.Fatalf("range = %#v", got)
+	}
+	if early := AudioRange(-3, 0.0004); early.StartOffset != "0s" || early.EndOffset != "0s" {
+		t.Fatalf("clamped range = %#v", early)
+	}
+}
