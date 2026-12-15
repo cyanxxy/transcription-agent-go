@@ -209,7 +209,7 @@ func parseArgs(args []string, stderr io.Writer) (*cliParams, error) {
 	fs.StringVar(&p.output, "o", "", "Output file path (default stdout)")
 	fs.StringVar(&format, "format", "", "Output format: txt, md, docx, srt, vtt, csv, json (default: from the -o extension, else txt)")
 	fs.BoolVar(&p.timestamps, "timestamps", true, "Include timestamps in txt, md, and docx output")
-	fs.StringVar(&p.model, "model", config.DefaultTranscriptionModel, "Transcription model (Gemini, Muse Voice Transcribe, or MAI-Transcribe-2.5)")
+	fs.StringVar(&p.model, "model", config.DefaultTranscriptionModel, "Transcription model (Gemini, Muse Voice Transcribe, MAI-Transcribe-2.5, or an OpenRouter slug such as microsoft/mai-transcribe-2.5)")
 	fs.StringVar(&p.mode, "mode", config.TranscriptionModeVerbatim, "Gemini Transcribe mode: verbatim (literal words, speakers, word timing) or smart (cleaned, formatted text without speakers or timing)")
 	fs.StringVar(&p.judgeModel, "judge-model", config.DefaultJudgeModel, "Gemini model that reviews the transcript")
 	fs.StringVar(&p.strategy, "strategy", "dual_gemini", "Which models the review agent may ask for a second opinion")
@@ -290,6 +290,9 @@ func parseArgs(args []string, stderr io.Writer) (*cliParams, error) {
 	}
 	if strings.EqualFold(strings.TrimSpace(p.mode), config.TranscriptionModeSmart) && export.NeedsTiming(p.exportInfo.Format) {
 		return nil, usagef("-mode smart has no timing for %s output; use txt, md, docx, csv, or json", p.exportInfo.Format)
+	}
+	if model, ok := config.OpenRouterModels[p.model]; ok && !model.Timed && export.NeedsTiming(p.exportInfo.Format) {
+		return nil, usagef("%s returns text without timing through OpenRouter, which %s output needs; use txt, md, docx, csv, or json", p.model, p.exportInfo.Format)
 	}
 	if p.languageCodes, err = models.ParseLanguageCodes(languageCodes); err != nil {
 		return nil, usagef("-language-codes: %v", err)

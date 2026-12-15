@@ -8,6 +8,11 @@
     'gemini-transcribe-1': { label: 'Gemini Transcribe 1', provider: 'gemini', direct: true, languages: true, modes: true },
     'MAI-Transcribe-2.5': { label: 'Microsoft MAI-Transcribe-2.5', provider: 'microsoft', direct: true, languages: true },
     'muse-voice-transcribe-1.0': { label: 'Meta Muse Voice', provider: 'meta', direct: true, languages: false },
+    // Through OpenRouter. text: the model returns text without word timing
+    // or speakers, so there is nothing for a reviewer to check.
+    'microsoft/mai-transcribe-2.5': { label: 'MAI-Transcribe 2.5 (OpenRouter)', provider: 'openrouter', direct: true, languages: true },
+    'google/gemini-3.5-transcribe': { label: 'Gemini 3.5 Transcribe (OpenRouter)', provider: 'openrouter', direct: true, languages: true, text: true },
+    'meta/muse-voice-transcribe-1.0': { label: 'Muse Voice Transcribe 1.0 (OpenRouter)', provider: 'openrouter', direct: true, languages: true, text: true },
     'gemini-4-hydrogen': { label: 'Gemini 4 Hydrogen', provider: 'gemini', direct: false, languages: true },
     'gemini-3.5-flash-lite': { label: 'Gemini 3.5 Flash-Lite', provider: 'gemini', direct: false, languages: true },
     'gemini-4-neon': { label: 'Gemini 4 Neon', provider: 'gemini', direct: false, languages: true },
@@ -17,7 +22,8 @@
   const REPLACED_MODELS = { 'gemini-3.8-flash': 'gemini-4-hydrogen', 'gemini-3.5-transcribe': 'gemini-transcribe-1', 'MAI-Transcribe-2': 'MAI-Transcribe-2.5' };
   // Thinking levels beyond low, medium, and high.
   const EXTRA_THINKING = { 'gemini-3.5-flash-lite': ['minimal'], 'gemini-4-hydrogen': ['xhigh'] };
-  const PROVIDERS = { gemini: 'Gemini', microsoft: 'Microsoft', meta: 'Meta' };
+  const PROVIDERS = { gemini: 'Gemini', microsoft: 'Microsoft', meta: 'Meta', openrouter: 'OpenRouter' };
+  const article = (name) => `${/^[AEIOU]/.test(name) ? 'an' : 'a'} ${name}`;
 
   const FORMATS = [
     { id: 'docx', label: 'Word', ext: '.docx', timestamps: true, binary: true },
@@ -43,7 +49,8 @@
   // Smart mode has no speakers or timing for a reviewer to check, so it turns
   // double-checking off.
   const smartMode = () => Boolean((MODELS[selectedModel()] || {}).modes) && transcriptionMode.value === 'smart';
-  const wantsSpeechReview = () => speechReview.checked && !smartMode();
+  const textOnly = () => smartMode() || Boolean((MODELS[selectedModel()] || {}).text);
+  const wantsSpeechReview = () => speechReview.checked && !textOnly();
   const submitBtn = $('submit-btn');
   const spinner = submitBtn.querySelector('.spinner');
   const submitLabel = submitBtn.querySelector('.label');
@@ -669,7 +676,7 @@
     const state = keyRows.get(provider);
     if (state.busy) return;
     if (!remove && !keyInputsReady(state)) {
-      setRowFeedback(state, provider === 'microsoft' ? 'Enter both the key and the endpoint.' : `Paste a ${PROVIDERS[provider]} key first.`, 'error');
+      setRowFeedback(state, provider === 'microsoft' ? 'Enter both the key and the endpoint.' : `Paste ${article(PROVIDERS[provider])} key first.`, 'error');
       const empty = keyInputs(state).find((input) => !input.value.trim());
       if (empty) empty.focus();
       return;
@@ -822,11 +829,12 @@
     $('transcription-mode-field').hidden = !info.modes;
     transcriptionMode.disabled = !info.modes;
     const smart = smartMode();
-    $('speech-review-field').hidden = !info.direct || smart;
-    speechReview.disabled = !info.direct || smart;
-    // Smart text has no speakers, and already drops fillers.
-    $('speakers-field').hidden = smart;
-    form.elements.namedItem('speakers').disabled = smart;
+    const text = textOnly();
+    $('speech-review-field').hidden = !info.direct || text;
+    speechReview.disabled = !info.direct || text;
+    // Text-only transcripts have no speakers; smart text already drops fillers.
+    $('speakers-field').hidden = text;
+    form.elements.namedItem('speakers').disabled = text;
     $('remove-fillers-field').hidden = smart;
     form.elements.namedItem('remove_fillers').disabled = smart;
     $('judge-pipeline-field').hidden = info.direct;
@@ -842,9 +850,9 @@
     keyCallout.hidden = missing.length === 0;
     if (missing.length) {
       $('key-callout-text').textContent = noKeys
-        ? 'Add an API key for Gemini, Microsoft, or Meta to start transcribing.'
+        ? 'Add an API key for Gemini, Microsoft, Meta, or OpenRouter to start transcribing.'
         : missing.includes(info.provider)
-          ? `Add a ${PROVIDERS[info.provider]} API key to use ${info.label}.`
+          ? `Add ${article(PROVIDERS[info.provider])} API key to use ${info.label}.`
           : 'Double-checking with a reviewer needs a Gemini API key.';
     }
     document.querySelectorAll('[data-key-badge]').forEach((badge) => {
@@ -1856,8 +1864,9 @@
     return speakerColors.get(speaker);
   }
 
-  // A smart transcript is text only: lines without speakers or timing.
-  const plainResult = () => Boolean(currentResult && currentResult.result.transcription_mode === 'smart');
+  // A smart transcript, or one from a text-only OpenRouter model, is lines
+  // without speakers or timing.
+  const plainResult = () => Boolean(currentResult && ['smart', 'text'].includes(currentResult.result.transcription_mode));
   const availableFormats = () => FORMATS.filter((format) => !(format.timed && plainResult()));
 
   function speakersOf(segments) {

@@ -20,11 +20,13 @@ const (
 	speechKeyFilename = "speech-credentials.json"
 )
 
-// speechCredentials are Meta and Microsoft keys saved from the web UI.
+// speechCredentials are Meta, Microsoft, and OpenRouter keys saved from the
+// web UI.
 type speechCredentials struct {
 	MetaAPIKey          string `json:"meta_api_key,omitempty"`
 	AzureSpeechKey      string `json:"azure_speech_key,omitempty"`
 	AzureSpeechEndpoint string `json:"azure_speech_endpoint,omitempty"`
+	OpenRouterAPIKey    string `json:"openrouter_api_key,omitempty"`
 }
 
 func loadSavedSpeechCredentials(jobDir string) (speechCredentials, error) {
@@ -63,6 +65,17 @@ func (s *server) savedSpeechCredentials() (meta, azureKey, azureEndpoint string)
 	return meta, azureKey, azureEndpoint
 }
 
+// savedOpenRouterKey returns the UI-saved OpenRouter key unless the
+// environment sets one.
+func (s *server) savedOpenRouterKey() string {
+	s.apiKeyMu.RLock()
+	defer s.apiKeyMu.RUnlock()
+	if envSet("OPENROUTER_API_KEY") {
+		return ""
+	}
+	return s.speechKeys.OpenRouterAPIKey
+}
+
 func loadSavedGeminiAPIKey(jobDir string) (string, error) {
 	body, err := os.ReadFile(filepath.Join(jobDir, geminiKeyFilename))
 	if errors.Is(err, os.ErrNotExist) {
@@ -89,6 +102,7 @@ func (s *server) currentAPIKey() string {
 func (s *server) hasProviderCredentials() bool {
 	meta, azureKey, azureEndpoint := s.savedSpeechCredentials()
 	return s.currentAPIKey() != "" || envSet("META_API_KEY") || meta != "" ||
+		envSet("OPENROUTER_API_KEY") || s.savedOpenRouterKey() != "" ||
 		envSet("AZURE_SPEECH_KEY", "AZURE_SPEECH_ENDPOINT") || (azureKey != "" && azureEndpoint != "")
 }
 
@@ -118,9 +132,10 @@ func (s *server) providerStatuses() map[string]providerStatus {
 		microsoft.Endpoint = strings.TrimSpace(os.Getenv("AZURE_SPEECH_ENDPOINT"))
 	}
 	return map[string]providerStatus{
-		"gemini":    status(s.apiKeyFromEnv, s.currentAPIKey() != ""),
-		"meta":      status(envSet("META_API_KEY"), meta != ""),
-		"microsoft": microsoft,
+		"gemini":     status(s.apiKeyFromEnv, s.currentAPIKey() != ""),
+		"meta":       status(envSet("META_API_KEY"), meta != ""),
+		"microsoft":  microsoft,
+		"openrouter": status(envSet("OPENROUTER_API_KEY"), s.savedOpenRouterKey() != ""),
 	}
 }
 
@@ -190,7 +205,7 @@ func (s *server) handleProviderKey(w http.ResponseWriter, r *http.Request) {
 	statuses := s.providerStatuses()
 	current, known := statuses[input.Provider]
 	if !known {
-		respondError(w, r, http.StatusBadRequest, "provider must be gemini, meta, or microsoft", nil)
+		respondError(w, r, http.StatusBadRequest, "provider must be gemini, meta, microsoft, or openrouter", nil)
 		return
 	}
 	if current.Source == "environment" {
@@ -228,6 +243,10 @@ func (s *server) handleProviderKey(w http.ResponseWriter, r *http.Request) {
 			next.MetaAPIKey = ""
 		case input.Provider == "meta":
 			next.MetaAPIKey = input.APIKey
+		case input.Provider == "openrouter" && remove:
+			next.OpenRouterAPIKey = ""
+		case input.Provider == "openrouter":
+			next.OpenRouterAPIKey = input.APIKey
 		case remove:
 			next.AzureSpeechKey, next.AzureSpeechEndpoint = "", ""
 		default:

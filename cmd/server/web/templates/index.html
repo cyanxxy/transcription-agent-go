@@ -132,6 +132,12 @@
                   <label class="option"><input type="radio" name="model_name" value="MAI-Transcribe-2.5" /><span class="option-body"><span class="option-name">Microsoft MAI-Transcribe-2.5</span><span class="option-desc">Speakers and word timing.</span></span><span class="option-note" data-key-badge="microsoft" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
                   <label class="option"><input type="radio" name="model_name" value="muse-voice-transcribe-1.0" /><span class="option-body"><span class="option-name">Meta Muse Voice</span><span class="option-desc">Speaker turns, 10-minute chunks.</span></span><span class="option-note" data-key-badge="meta" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
             </div>
+            <div role="radiogroup" aria-labelledby="group-openrouter">
+              <p class="menu-label" id="group-openrouter">Through OpenRouter</p>
+                  <label class="option"><input type="radio" name="model_name" value="microsoft/mai-transcribe-2.5" /><span class="option-body"><span class="option-name">MAI-Transcribe 2.5</span><span class="option-desc">Speakers and word timing.</span></span><span class="option-note" data-key-badge="openrouter" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
+                  <label class="option"><input type="radio" name="model_name" value="google/gemini-3.5-transcribe" /><span class="option-body"><span class="option-name">Gemini 3.5 Transcribe</span><span class="option-desc">Text by section. No speakers.</span></span><span class="option-note" data-key-badge="openrouter" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
+                  <label class="option"><input type="radio" name="model_name" value="meta/muse-voice-transcribe-1.0" /><span class="option-body"><span class="option-name">Muse Voice Transcribe 1.0</span><span class="option-desc">Text by section. No speakers.</span></span><span class="option-note" data-key-badge="openrouter" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
+            </div>
             <div role="radiogroup" aria-labelledby="group-review">
               <p class="menu-label" id="group-review">Transcribe and review</p>
                   <label class="option"><input type="radio" name="model_name" value="gemini-4-hydrogen" /><span class="option-body"><span class="option-name">Gemini 4 Hydrogen</span><span class="option-desc">Transcribes, then a review agent checks it.</span></span><span class="option-note" data-key-badge="gemini" hidden>Needs key</span><svg class="i" aria-hidden="true"><use href="#i-check"/></svg></label>
@@ -428,6 +434,39 @@
           <div class="key-inputs">
             <div class="secret">
               <input type="password" data-field="api_key" placeholder="Paste a Meta API key" autocomplete="off" spellcheck="false" aria-label="Meta API key" />
+              <button type="button" class="secret-toggle" data-action="reveal" aria-label="Show key" aria-pressed="false"><svg class="eye-open" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/></svg><svg class="eye-closed" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A9.9 9.9 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.3 4.2M6.6 6.6C3.7 8.5 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 4.4-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+            </div>
+          </div>
+          <div class="key-actions">
+            <button type="button" class="button" data-action="save" disabled><span class="spinner" hidden></span><span data-label>Save</span></button>
+            <button type="button" class="link" data-action="cancel-edit" hidden>Cancel</button>
+          </div>
+        </div>
+        <p class="key-feedback" data-feedback role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="key-row" data-provider="openrouter">
+        <div class="key-row-head">
+          <div class="key-title">
+            <span class="key-name">OpenRouter</span>
+            <span class="key-use">MAI-Transcribe 2.5, Gemini 3.5 Transcribe, and Muse Voice Transcribe 1.0 on one key.</span>
+          </div>
+          <span class="key-status" data-status></span>
+        </div>
+        <div class="key-summary" data-summary hidden>
+          <span class="key-note" data-note></span>
+          <button type="button" class="link" data-action="edit">Replace key</button>
+          <button type="button" class="link danger" data-action="remove">Remove</button>
+        </div>
+        <div class="key-confirm" data-confirm hidden>
+          <span class="key-confirm-text">Remove this key from the server?</span>
+          <button type="button" class="button danger" data-action="confirm-remove"><span class="spinner" hidden></span><span data-label>Remove</span></button>
+          <button type="button" class="link" data-action="cancel-remove">Cancel</button>
+        </div>
+        <div class="key-editor" data-editor hidden>
+          <div class="key-inputs">
+            <div class="secret">
+              <input type="password" data-field="api_key" placeholder="Paste an OpenRouter API key" autocomplete="off" spellcheck="false" aria-label="OpenRouter API key" />
               <button type="button" class="secret-toggle" data-action="reveal" aria-label="Show key" aria-pressed="false"><svg class="eye-open" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.8"/></svg><svg class="eye-closed" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A9.9 9.9 0 0 1 12 5c6.4 0 10 7 10 7a17 17 0 0 1-3.3 4.2M6.6 6.6C3.7 8.5 2 12 2 12s3.6 7 10 7a9.6 9.6 0 0 0 4.4-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
             </div>
           </div>

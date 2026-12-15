@@ -668,6 +668,7 @@ func (s *server) buildOptionsFromValues(values map[string]string) []config.Trans
 		add(config.WithMetaAPIKey(meta))
 		add(config.WithAzureSpeech(azureKey, azureEndpoint))
 	}
+	add(config.WithOpenRouterAPIKey(s.savedOpenRouterKey()))
 	agentMaxTokens := s.agentMaxTokens
 	if agentMaxTokens == 0 {
 		agentMaxTokens = defaultAgentMaxTokens
